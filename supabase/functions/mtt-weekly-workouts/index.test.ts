@@ -212,7 +212,7 @@ Deno.test('risposta completa valida → percorso AI, body con max_completion_tok
   assertEquals(body.response_format.json_schema.strict, true)
   assertEquals(body.response_format.json_schema.name, 'workout_plan')
   assertEquals(body.response_format.json_schema.schema.additionalProperties, false)
-  assertEquals(body.max_completion_tokens, 4000)
+  assertEquals(body.max_completion_tokens, 16000)
   assertEquals(body.reasoning_effort, 'low')
   assertEquals(body.messages.length, 2)
   Deno.env.delete('LLM_API_KEY')

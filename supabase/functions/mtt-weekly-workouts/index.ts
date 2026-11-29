@@ -566,7 +566,7 @@ export async function renderWithLLM(
       body: JSON.stringify({
         model,
         temperature: 0.8,
-        max_completion_tokens: 4000,
+        max_completion_tokens: 16000,
         reasoning_effort: 'low',
         response_format: {
           type: 'json_schema',
