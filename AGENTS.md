@@ -34,7 +34,7 @@
 ### Completato (29/11, seconda sessione)
 - **Metodo FITRI migrato e in produzione**: prompt professionale con `%FTP`/zone/CSS/ritmo T, valori assoluti solo «di riferimento», rotazione attrezzi nuoto; `hard` usato nel ramo novembre (W47 ≠ W46); nuovo `numerical-validation.ts` con 7 controlli prima del rendering LLM. Commit `7a75b87`, `9f3ce2c`, `9fe34d0`, `016817a`; `deno check` pulito, **79/79 test PASS**; Edge `mtt-weekly-workouts` deployata (v79, no-verify-jwt).
 - **Causa LLM risolta**: Groq (`openai/gpt-oss-120b`) rispondeva 400 per `max_completion_tokens=4000` troppo basso → output JSON troncato. Limite portato a 16000; diagnostico http-error lasciato nei `sources`. Rigenerazione W48 `generated_by=ai`, `numerical=ok`, nessun fallback statico.
-- **W48 approvata e inviata**: id `04c93ead-…`, `status=sent`, **23/23 messaggi Telegram** (pacing 3,1s + retry + ID salvati dopo ogni invio) e newsletter **35/35, 0 failure**. W46/W47 restano approve senza reinvio, come deciso dall'utente. Working tree pulito; nessun push richiesto.
+- **W48 approvata e inviata**: id `04c93ead-…`, `status=sent`, **23/23 messaggi Telegram** (pacing 3,1s + retry + ID salvati dopo ogni invio) e newsletter **35/35, 0 failure**. W46/W47 restano approve senza reinvio, come deciso dall'utente. Working tree pulito al momento dell'invio; 5 commit locali su `main` da pubblicare (`origin/main` indietro).
 
 ### Da completare
 - **Automazione push MyWhoosh**: nessun workflow chiama l'azione `push` di `mtt-mywhoosh-sync`; oggi il push è manuale (probe/curl). Valutare il wiring in `mtt-weekly-workouts.yml`.

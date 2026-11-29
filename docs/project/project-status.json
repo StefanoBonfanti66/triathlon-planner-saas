@@ -3,5 +3,5 @@
   "updated_at": "2026-11-29",
   "state": "active",
   "phase": "delivery",
-  "next_action": "Diagnosticare il mancato invio Telegram delle settimane 46 e 47 (status=error, sent_at=null): verificare con l'utente che @saas_planner_bot sia ancora nel gruppo MTT; su conferma, riportarle ad approved e reinviare. Deployare il periodization.ts allineato a 5774e97. W48 e' ancora draft. Poi OCR dei 119 file scansionati e wiring del push MyWhoosh nel workflow domenicale"
+  "next_action": "Generare la bozza W49 con il prompt FITRI relativo e la validazione numerica, confrontarla con docs/project/settimana-49-esempio-relativo.md (Base 1/4, Z3/T, volume +50/60%) e mantenerla in draft fino a review esplicita; valutare l'extra nuoto >=2.000 m a serie <=200 m con attrezzi ruotati nello scheletro; chiedere a Luca conferma su 17 file senza anno/mese, 6 PDF corsa con titolo interno diverso e gare target di luglio 2026"
 }
