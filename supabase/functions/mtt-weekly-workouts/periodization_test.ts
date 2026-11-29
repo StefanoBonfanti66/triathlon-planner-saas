@@ -239,3 +239,51 @@ Deno.test('recovery: separazione warmup/main/cooldown preservata', () => {
     }
   }
 })
+
+// ---------- Test di regressione: durate coerenti con la parte principale in scarico ----------
+
+Deno.test('recovery: bici fondo Z2 mantiene durate distinte outdoor e rulli', () => {
+  const recovery = buildWeekSkeleton(dateFromIsoWeek(2026, 48))
+  const winter = recovery.sessions.find((s) => s.title.startsWith('Bici - Fondo Z2 con blocchi di forza'))!
+  assertEquals(winter.duration, '1h35–2h15 outdoor / 1h10–1h35 rulli')
+  const main = winter.mainOutline.join(' ')
+  assert(main.includes('70-110min facili in Z2 outdoor'))
+  assert(main.includes('45-70min sui rulli'))
+  assert(!winter.duration.includes('60-70min'))
+})
+
+Deno.test('recovery: durata bici su rullo alternativa resta un intervallo di minuti', () => {
+  const recovery = buildWeekSkeleton(dateFromIsoWeek(2026, 48))
+  const roller = recovery.sessions.find((s) => s.title.startsWith('Bici su rullo (alternativa outdoor)'))!
+  assertEquals(roller.duration, '50-80min')
+})
+
+Deno.test('recovery: durata bici tecnica allineata al main da 40min', () => {
+  const recovery = buildWeekSkeleton(dateFromIsoWeek(2026, 48))
+  const tecnica = recovery.sessions.find((s) => s.title.startsWith('Bici - Tecnica e fondo'))!
+  assertEquals(tecnica.duration, '40min')
+  assert(tecnica.mainOutline.join(' ').includes('40min'))
+})
+
+Deno.test('novembre: settimana 3 (picco) carica più della settimana 2', () => {
+  const w2 = buildWeekSkeleton(dateFromIsoWeek(2026, 46))
+  const w3 = buildWeekSkeleton(dateFromIsoWeek(2026, 47))
+
+  const winter = (s: typeof w2) => s.sessions.find((x) => x.title.startsWith('Bici - Fondo Z2 con blocchi'))!
+  assert(winter(w2).duration.includes('2h25–3h25 outdoor'))
+  assert(winter(w3).duration.includes('2h40–3h40 outdoor'))
+  assert(winter(w3).mainOutline.join(' ').includes('2h40-3h40'))
+
+  const strength = (s: typeof w2) => s.sessions.find((x) => x.title.includes('Corpo libero (A)'))!
+  assert(strength(w2).mainOutline.join(' ').includes('3 giri'))
+  assert(strength(w3).mainOutline.join(' ').includes('4 giri'))
+
+  const circuit = (s: typeof w2) => s.sessions.find((x) => x.title.includes('Circuito (B)'))!
+  assert(circuit(w2).mainOutline.join(' ').includes('3 serie'))
+  assert(circuit(w3).mainOutline.join(' ').includes('4 serie'))
+
+  const long = (s: typeof w2) => s.sessions.find((x) => x.title.includes('Lunga facile'))!
+  assertEquals(long(w2).duration, '80min')
+  assertEquals(long(w3).duration, '95min')
+  assert(long(w3).mainOutline.join(' ').includes('14-17km'))
+})

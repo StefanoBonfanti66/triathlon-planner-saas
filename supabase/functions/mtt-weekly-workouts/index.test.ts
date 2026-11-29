@@ -12,6 +12,7 @@ import {
   CHOICE_GROUP_MESSAGE,
   buildTelegramDayMessages,
   corsHeadersFor,
+  telegramRetryDelayMs,
   type RenderBlock,
   type LlmCause,
   type LlmResult,
@@ -859,4 +860,20 @@ Deno.test('OPTIONS per origine non ammessa: nessuna Allow-Origin', () => {
   })
   const headers = corsHeadersFor(req) as Record<string, string>
   assertEquals(headers['Access-Control-Allow-Origin'], undefined)
+})
+
+// ---------- Test: backoff invio Telegram ----------
+
+Deno.test('telegramRetryDelayMs: 429 rispetta retry_after con 1s di margine', () => {
+  assertEquals(telegramRetryDelayMs(429, 10, 1), 11000)
+})
+
+Deno.test('telegramRetryDelayMs: 500 senza retry_after usa backoff esponenziale', () => {
+  assertEquals(telegramRetryDelayMs(500, null, 1), 2000)
+  assertEquals(telegramRetryDelayMs(503, null, 2), 4000)
+})
+
+Deno.test('telegramRetryDelayMs: errori non ritentabili non attendono', () => {
+  assertEquals(telegramRetryDelayMs(400, null, 1), null)
+  assertEquals(telegramRetryDelayMs(403, null, 1), null)
 })

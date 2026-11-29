@@ -2,6 +2,11 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { buildWeekSkeleton, dateFromIsoWeek, WeekSkeleton, SkeletonSession, Discipline } from './periodization.ts'
 import {
+  REFERENCE_PROFILE,
+  referenceZones,
+  validateNumericalWeek,
+} from './numerical-validation.ts'
+import {
   buildNewsletterHtml,
   newsletterPlainText,
   getTeamRecipients,
@@ -12,6 +17,16 @@ import {
 const MTT_ADMIN_EMAILS = ['sbonfanti@hotmail.com', 'bonfantistefano4@gmail.com']
 const MTT_FALLBACK_CHAT_ID = '-5117971075'
 const CHOICE_GROUP_MESSAGE = '*Scegli una sola opzione per questo giorno: gruppo con Simone oppure una delle due alternative autonome.*\n\n'
+// Telegram consiglia al massimo ~20 messaggi/minuto per chat di gruppo.
+const TELEGRAM_SEND_INTERVAL_MS = 3100
+const TELEGRAM_MAX_SEND_ATTEMPTS = 4
+
+/** Ritardo prima del prossimo tentativo: null se l'errore non è ritentabile. */
+export function telegramRetryDelayMs(status: number, retryAfterSeconds: number | null, attempt: number): number | null {
+  if (status !== 429 && status < 500) return null
+  if (retryAfterSeconds !== null && retryAfterSeconds > 0) return (retryAfterSeconds + 1) * 1000
+  return 2 ** attempt * 1000
+}
 
 const DISCIPLINES: Discipline[] = ['swim', 'bike', 'run', 'strength']
 const DAY_ORDER = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica']
@@ -214,7 +229,7 @@ export function renderStaticContent(skeleton: WeekSkeleton, year: number, weekNu
   // Testo unico: la stessa intro viene mostrata in app, inviata su Telegram e nella newsletter.
   const intro = [
     `Ciao squadra, ecco il piano di questa settimana.`,
-    `Nuovo formato: 3 discipline obbligatorie (nuoto, bici, corsa) + 2 di forza a corpo libero, più le facoltative per chi vuole aggiungere. Il martedì sera la corsa è la seduta di gruppo con il coach; il giovedì il nuoto è la seduta di gruppo in piscina, con un'ora a disposizione e il lavoro deciso dal coach. In questo momento siamo in fase ${skeleton.phaseLabel.toLowerCase()}: ${skeleton.mesoProgression}. ${skeleton.isRecovery ? 'Questa è una settimana di scarico: riduciamo i volumi per permettere al corpo di assorbire il lavoro delle settimane precedenti.' : 'Stiamo costruendo solide basi aerobiche e di forza con volumi e intensità pensati per atleti amatori.'}`,
+    `Nuovo formato: 3 discipline obbligatorie (nuoto, bici, corsa) + 2 di forza a corpo libero, più le facoltative per chi vuole aggiungere. Il martedì sera la corsa è la seduta di gruppo con il coach; il giovedì il nuoto è la seduta di gruppo in piscina, con un'ora a disposizione e il lavoro deciso dal coach. In questo momento siamo in fase ${skeleton.phaseLabel.toLowerCase()}: ${skeleton.mesoProgression}. ${skeleton.isRecovery ? 'Questa è una settimana di scarico: riduciamo i volumi per permettere al corpo di assorbire il lavoro delle settimane precedenti.' : 'Stiamo costruendo solide basi aerobiche e di forza: il programma è collettivo e ogni atleta applica le intensità relative (%FTP, zone CSS, ritmo T) ai propri valori soglia.'}`,
     `⚠️ Prima di iniziare: esegui il test FTP. È un test di 20 minuti al massimo sostenibile in bici: il risultato (media potenza × 0,95) definisce le tue zone di allenamento, cioè l'intensità giusta per ogni seduta. Senza FTP non sappiamo se RPE 3 per te è troppo facile o troppo duro. Clicca il bottone "Come fare il test FTP" nella email per la guida passo passo. Rifai il test ogni 6 settimane per tenere aggiornate le tue zone man mano che migliori.`,
     `Come regolare l'intensità: usiamo l'RPE (Rate of Perceived Exertion, "sforzo percepito" su scala 1-10). 1-2 = recupero, 3-4 = fondo aerobico (parli mentre ti alleni), 5-6 = soglia (respiro affannato ma sostenibile), 7-8 = duro, 9-10 = massimo. Se leggi un'allenamento con "RPE 3", significa che devi tenere un ritmo molto facile, quasi chiacchierato.`,
     'Gli allenamenti sono un punto di partenza: adatta intensità e durate alle tue sensazioni, senza forzare. Se hai dubbi, chiedi nel gruppo Telegram.',
@@ -232,13 +247,13 @@ export function renderStaticContent(skeleton: WeekSkeleton, year: number, weekNu
     strength: pick('strength'),
     notes: 'Ricorda: idratazione e alimentazione adatte al tuo tipo di allenamento. Le sedute di forza sono a corpo libero, mai a cedimento. In caso di dubbi o fastidi, consulta il tuo medico.',
     tips_by_discipline: {
-      swim: ['Focus su tecnica > distanza', 'Usa pull/pinne con moderazione', 'Recuperi completi nelle serie forti'],
+      swim: ['Varia gli attrezzi: pull, palette, pinne, boccaglio e tavoletta, uno o più insieme, cambiando combinazione ogni serie', 'Nessun blocco ripetitivo oltre 200 m consecutivi', 'Nuoto in Z2 a CSS + 7-16”/100 m, tecnica a RPE 3-4'],
       bike: ['Mantenimento + controllo respirazione', 'Idratazione importante per uscite >1h', 'Nei blocchi in piedi non perdere la cadenza'],
       run: ['Aumenta gradualmente se riprendi', 'Scarpe adatte e terreni idonei', 'Le andature servono per la tecnica, non per la fatica'],
       strength: ['Tecnica pulita prima di tutto: meglio meno ripetizioni e ben fatte', 'Mai a cedimento, lascia 2-3 ripetizioni di margine', 'Respira sempre, senza trattenere il fiato'],
     },
     adaptation_tips: {
-      ftp: 'Prima di tutto: esegui il test FTP (20 minuti al massimo sostenibile, vedi la guida nel bottone della newsletter). FTP = valore medio della potenza dei 20 minuti × 0,95. È il tuo punto di riferimento per tutte le zone di allenamento: se non lo conosci ancora, usa la Regola della Conversazione (RPE 3-4, devi riuscire a parlare mentre ti alleni). Una volta che hai l\'FTP, lavoriamo tra 65-80% di esso. Rifai il test ogni 6 settimane per aggiornare le zone man mano che migliori.',
+      ftp: 'Applica le percentuali al tuo FTP: Z2 = 56-75%, Z3 = 76-90%, con esempi di riferimento dichiarati tale. Se non hai ancora l\'FTP, usa RPE 3-4 per il fondo e 6 per la soglia: è un fallback esplicito, non il metodo. FTP = 0,95 × potenza media dei 20 minuti al massimo sostenibile; ripeti il test ogni 6 settimane. Per il nuoto applica la stessa logica al CSS e per la corsa al ritmo T.',
       vo2max: 'Per gli intervalli, se conosci i tuoi valori VO2max, rimani tra 85-92%. Altrimenti riduci l\'intensità finché non riesci a recuperare bene tra le ripetizioni.',
       pace: 'Per la corsa, usa il tuo ritmo facile (circa 1-1\'30" più lento del tuo 5K) come riferimento. Se non hai tempi di riferimento, parti dal \'comfortably hard\' molto conservativo.',
     },
@@ -499,12 +514,16 @@ export async function renderWithLLM(
   const baseUrl = (Deno.env.get('LLM_BASE_URL') ?? 'https://api.groq.com/openai/v1').replace(/\/+$/, '')
   const model = Deno.env.get('LLM_MODEL') ?? 'openai/gpt-oss-120b'
 
+  const zonesWatts = referenceZones()
   const system = [
-    'Sei un coach di triathlon per amatori italiani di 30-60 anni (livello base-intermedio, distanze sprint/olimpico).',
+    'Sei un coach di triathlon per atleti FITRI professionisti che preparano i campionati italiani; il programma è collettivo e ogni atleta applica le intensità relative ai propri valori soglia.',
     'Devi produrre ESCLUSIVAMENTE un oggetto JSON valido, senza markdown né commenti, che rappresenta il piano allenamenti della settimana.',
-    'Regole: lingua italiana; intensità sempre in RPE (percezione) o %FC, MAI valori FTP assoluti; rispetta la struttura (sessioni, durate, titoli, fase, giorno) dello scheletro fornito, espandendo warmup/main/cooldown/tips in modo naturale e concreto;',
+    'Regole: lingua italiana tecnica ma leggibile; prescrivi SEMPRE intensità relativa: bici in %FTP e zone (Z1 <55%, Z2 56-75%, Z3 76-90%, Z4 91-105%), nuoto in %CSS o CSS + secondi/100 m, corsa in zone E/T/I con RPE; valori assoluti solo come esempi dichiarati "di riferimento", mai come prescrizione valida per tutti;',
+    'rispetta la struttura (sessioni, durate, titoli, fase, giorno) dello scheletro fornito, espandendo warmup/main/cooldown/tips in modo naturale e concreto;',
     'lo scheletro può contenere 4 discipline (nuoto, bici, corsa, forza): non eliminare le sedute di forza e non spostarle di giorno; la forza è a corpo libero, mai a cedimento;',
-    'varia le parole rispetto alla settimana precedente se indicata; tono pratico, incoraggiante, simpatico ma non troppo, senza pretese da elite; ogni block ha warmup/main/cooldown/tips come array di stringhe.',
+    'in nuoto varia gli attrezzi (pull buoy, palette, pinne, boccaglio, tavoletta): uno, più di uno o tutti assieme, ma cambia combinazione ogni serie; nessun blocco ripetitivo oltre 200 m consecutivi;',
+    `Profilo di riferimento per gli esempi (NON prescrizione): FTP ${REFERENCE_PROFILE.ftpWatts} W, CSS ${REFERENCE_PROFILE.cssPer100m}/100 m, T ${REFERENCE_PROFILE.tPacePerKm}/km. Zone bici: Z1 <${zonesWatts.Z1.max} W, Z2 ${zonesWatts.Z2.min}-${zonesWatts.Z2.max} W, Z3 ${zonesWatts.Z3.min}-${zonesWatts.Z3.max} W, Z4 ${zonesWatts.Z4.min}-${zonesWatts.Z4.max} W. Ogni numero assoluto va dichiarato "di riferimento": la prescrizione resta sempre percentuale.`,
+    'varia le parole rispetto alla settimana precedente se indicata; tono professionale da coach di squadra, non amatoriale e non da elite sponsorizzata; ogni block ha warmup/main/cooldown/tips come array di stringhe.',
   ].join(' ')
 
   const user = JSON.stringify({
@@ -530,7 +549,7 @@ export async function renderWithLLM(
       strength: [{ discipline: 'strength', sessionId: 'string', title: 'string', day: 'string', optional: 'boolean', time: 'string|null', coachAppointment: 'boolean|null', choiceGroup: 'string|null', duration: 'string', warmup: ['string'], main: ['string'], cooldown: ['string'], tips: ['string'] }],
       notes: 'string',
       tips_by_discipline: { swim: ['string'], bike: ['string'], run: ['string'], strength: ['string'] },
-      adaptation_tips: { ftp: 'string (solo percezione/RPE)', vo2max: 'string', pace: 'string' },
+      adaptation_tips: { ftp: 'string — spiega come applicare Z2/Z3 al FTP personale, con RPE come fallback dichiarato', vo2max: 'string', pace: 'string — spiega il ritmo T e le bande E/T/I, non percentuali di FTP' },
       newsletter: {
         subject: 'string — oggetto email newsletter, max 60 char, es. "Allenamenti MTT · Settimana 46 — Forza e tecnica"',
         intro: 'string — usa esattamente lo stesso testo del campo intro (verrà comunque allineato automaticamente)',
@@ -789,6 +808,20 @@ export async function handleGenerate(
   const targetDate = dateFromIsoWeek(year, week_number)
   const skeleton = buildWeekSkeleton(targetDate)
 
+  // I numeri sono proprietà dello scheletro deterministico: validarli PRIMA
+  // del rendering LLM, così il modello può solo espanderli in prosa e non
+  // può introdurre progressioni o scarichi non coerenti col metodo.
+  const previousSkeleton = week_number > 1
+    ? buildWeekSkeleton(dateFromIsoWeek(year, week_number - 1))
+    : undefined
+  const numericalIssues = validateNumericalWeek(skeleton, previousSkeleton)
+  if (numericalIssues.length > 0) {
+    console.warn(
+      '[mtt-weekly-workouts] validazione numerica:',
+      numericalIssues.map((issue) => `${issue.code}: ${issue.message}`).join(' | '),
+    )
+  }
+
   const { data: prevWorkout } = await supabaseClient
     .from('team_workouts')
     .select('content')
@@ -851,10 +884,11 @@ export async function handleGenerate(
       telegram_message_ids: [],
       content: workoutContent,
       images: [],
-      ai_prompt_used: `periodization=${skeleton.macroPhase}/meso${skeleton.weekInMeso}/recovery=${skeleton.isRecovery}; llm=${useAI ? llmResult!.model : `none (${llmResult?.kind ?? 'config-missing'})`}`,
+      ai_prompt_used: `periodization=${skeleton.macroPhase}/meso${skeleton.weekInMeso}/recovery=${skeleton.isRecovery}; llm=${useAI ? llmResult!.model : `none (${llmResult?.kind ?? 'config-missing'})`}; numerical=${numericalIssues.length === 0 ? 'ok' : `${numericalIssues.length}-issues`}`,
       sources: [
         'Periodizzazione a regole: macro-fase stagionale + mesociclo 4 settimane',
         useAI ? `Rendering LLM: ${llmResult!.model}` : `Rendering statico di fallback (causa: ${llmResult?.kind ?? 'config-missing'})`,
+        `Validazione numerica prima del rendering: ${numericalIssues.length === 0 ? 'OK' : `${numericalIssues.length} anomalie (${numericalIssues.map((issue) => issue.code).join(', ')})`}`,
       ],
     }, { onConflict: 'team_id,year,week_number' })
     .select()
@@ -931,24 +965,50 @@ if (import.meta.main) {
 
       const messageIds: number[] = []
       const content = workout.content
+      const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+      // Gli ID vengono salvati dopo ogni messaggio: se l'invio si interrompe (429,
+      // timeout, errore di rete) i messaggi già consegnati restano noti e non
+      // devono essere reinviati.
+      const persistMessageIds = async () => {
+        const { error } = await supabaseClient
+          .from('team_workouts')
+          .update({ telegram_message_ids: messageIds })
+          .eq('id', workout_id)
+        if (error) throw error
+      }
 
       const sendMsg = async (text: string) => {
-        const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: chatId,
-            text,
-            parse_mode: 'Markdown',
-            disable_web_page_preview: true
+        for (let attempt = 1; attempt <= TELEGRAM_MAX_SEND_ATTEMPTS; attempt++) {
+          if (messageIds.length > 0 || attempt > 1) await sleep(TELEGRAM_SEND_INTERVAL_MS)
+          const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: chatId,
+              text,
+              parse_mode: 'Markdown',
+              disable_web_page_preview: true
+            })
           })
-        })
-        const data = await res.json()
-        if (!res.ok || !data.ok) {
+          const data = await res.json().catch(() => ({}))
+          if (res.ok && data.ok && typeof data.result?.message_id === 'number') {
+            messageIds.push(data.result.message_id)
+            await persistMessageIds()
+            return data
+          }
+          const rawRetryAfter = typeof data?.parameters?.retry_after === 'number'
+            ? data.parameters.retry_after
+            : Number(res.headers.get('Retry-After'))
+          const retryAfterSeconds = Number.isFinite(rawRetryAfter) ? rawRetryAfter : null
+          const delay = telegramRetryDelayMs(res.status, retryAfterSeconds, attempt)
+          if (delay !== null && attempt < TELEGRAM_MAX_SEND_ATTEMPTS) {
+            await sleep(delay)
+            continue
+          }
           throw new Error(data.description || `Errore Telegram (${res.status})`)
         }
-        messageIds.push(data.result.message_id)
-        return data
+        throw new Error('Invio Telegram non riuscito dopo tutti i tentativi')
       }
 
       // Costruisce i messaggi Telegram per un singolo giorno: avviso di scelta

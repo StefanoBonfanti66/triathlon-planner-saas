@@ -2,6 +2,7 @@
 
 > Documento richiesto dal gruppo MTT il 09/11/2026 (Achille, Luca Bacci) per chiarire il funzionamento attuale del servizio allenamenti e definire le modifiche da apportare.
 > Stato: **aggiornato il 12/11/2026**. La struttura 3 obbligatorie + 2 forza + facoltative e la disciplina `strength` sono implementate (step B); restano aperti memoria dell'archivio nel prompt (step C) e ancoraggio alle gare (step D).
+> **Metodo prescrittivo aggiornato (29/11/2026, bozza da validare):** [`metodo-allenamento-mtt.md`](metodo-allenamento-mtt.md). Questo documento descrive invece lo stato operativo del sistema.
 
 ## 1. In sintesi
 

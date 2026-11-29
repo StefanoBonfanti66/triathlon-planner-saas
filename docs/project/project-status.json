@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-13",
+  "updated_at": "2026-11-29",
   "state": "active",
   "phase": "delivery",
-  "next_action": "Validare la bozza della settimana 46 (app/Telegram/newsletter allineati) e monitorare l'invio domenicale del 15/11; poi OCR dei 119 file scansionati 2026 e wiring del push MyWhoosh nel workflow domenicale"
+  "next_action": "Diagnosticare il mancato invio Telegram delle settimane 46 e 47 (status=error, sent_at=null): verificare con l'utente che @saas_planner_bot sia ancora nel gruppo MTT; su conferma, riportarle ad approved e reinviare. Deployare il periodization.ts allineato a 5774e97. W48 e' ancora draft. Poi OCR dei 119 file scansionati e wiring del push MyWhoosh nel workflow domenicale"
 }

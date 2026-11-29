@@ -82,11 +82,34 @@ export function getMesoWeek(date: Date): { weekInMeso: number; isRecovery: boole
   return { weekInMeso, isRecovery: weekInMeso === 4 }
 }
 
+function scaleToRecovery(minutes: number): number {
+  return Math.round((minutes * 0.65) / 5) * 5
+}
+
 function scaled(duration: string, recovery: boolean): string {
   if (!recovery) return duration
   const match = duration.match(/^(\d+)\s*min$/)
   if (!match) return duration
-  return `${Math.round((parseInt(match[1], 10) * 0.65) / 5) * 5}min`
+  return `${scaleToRecovery(parseInt(match[1], 10))}min`
+}
+
+// Scale anche etichette composte come "2h25–3h25 outdoor / 1h45–2h25 rulli":
+// in scarico le due modalità devono restare distinte, con durate diverse.
+function scaledCompound(duration: string, recovery: boolean): string {
+  if (!recovery) return duration
+  if (/^\d+\s*min$/.test(duration)) return scaled(duration, recovery)
+  return duration.replace(/(\d+)\s*-\s*(\d+)\s*min|(\d+)h(\d+)|(\d+)\s*min/g, (_match, from, to, hours, minutes, plainMinutes) => {
+    if (from) {
+      return `${scaleToRecovery(parseInt(from, 10))}-${scaleToRecovery(parseInt(to, 10))}min`
+    }
+    const total = plainMinutes
+      ? parseInt(plainMinutes, 10)
+      : parseInt(hours, 10) * 60 + parseInt(minutes, 10)
+    const scaledMinutes = scaleToRecovery(total)
+    return scaledMinutes < 60
+      ? `${scaledMinutes}min`
+      : `${Math.floor(scaledMinutes / 60)}h${String(scaledMinutes % 60).padStart(2, '0')}`
+  })
 }
 
 interface SessionInput {
@@ -99,6 +122,7 @@ interface SessionInput {
   day?: Weekday
   optional?: boolean
   recoveryMain?: string[]
+  recoveryDuration?: string
   brickRun?: { duration: string; main: string[] }
   coachAppointment?: boolean
   time?: string
@@ -109,7 +133,9 @@ interface SessionInput {
 }
 
 function makeSession(input: SessionInput, recovery: boolean): SkeletonSession {
-  const coachDuration = input.coachAppointment ? input.duration : scaled(input.duration, recovery)
+  const coachDuration = input.coachAppointment
+    ? input.duration
+    : (recovery && input.recoveryDuration ? input.recoveryDuration : scaledCompound(input.duration, recovery))
   return {
     discipline: input.discipline,
     title: (recovery && !input.coachAppointment) ? `${input.title} (scarico)` : input.title,
@@ -131,8 +157,8 @@ function makeSession(input: SessionInput, recovery: boolean): SkeletonSession {
   }
 }
 
-function strengthA(recovery: boolean, weeks = 3): SkeletonSession {
-  const rounds = weeks === 2 ? '2 giri' : '3 giri'
+function strengthA(recovery: boolean, weeks = 3, hard = false): SkeletonSession {
+  const rounds = weeks === 2 ? '2 giri' : hard ? '4 giri' : '3 giri'
   return makeSession({
     discipline: 'strength',
     title: 'Forza - Corpo libero (A)',
@@ -165,7 +191,7 @@ function strengthCircuit(recovery: boolean, weeks = 3): SkeletonSession {
     day: 'Venerdì',
     warmup: ['10min di corsa facile + mobilità dinamica'],
     main: [
-      `${weeks === 2 ? '2' : '3'} serie: 10 squat, 200m corsa progressiva, 10 affondi per lato, 200m corsa progressiva, 10 balzi, 100m scatto`,
+      `${weeks === 4 ? '4' : weeks === 2 ? '2' : '3'} serie: 10 squat, 200m corsa progressiva, 10 affondi per lato, 200m corsa progressiva, 10 balzi, 100m scatto`,
       'Recupero 60-90" tra le serie, mai a secco',
     ],
     cooldown: ['5min defaticamento + stretching'],
@@ -239,7 +265,7 @@ function bikeTecnica(recovery: boolean): SkeletonSession {
     ],
     cooldown: ['10min defaticamento'],
     recoveryMain: [
-      '45min molto facili in Z1-Z2',
+      '40min molto facili in Z1-Z2',
       'Cadenza agile, zero sforzo',
     ],
   }, recovery)
@@ -389,11 +415,11 @@ function runFondo(recovery: boolean, hard: boolean): SkeletonSession {
   }, recovery)
 }
 
-function runLongOptional(recovery: boolean, km: string): SkeletonSession {
+function runLongOptional(recovery: boolean, km: string, hard = false): SkeletonSession {
   return makeSession({
     discipline: 'run',
     title: 'Corsa - Lunga facile (facoltativa)',
-    duration: '80min',
+    duration: hard ? '95min' : '80min',
     focus: 'resistenza aerobica',
     intensity: 'RPE 3-4 su 10, ritmo chiacchierato',
     day: 'Domenica',
@@ -428,23 +454,28 @@ function bikeAerobic(recovery: boolean, hard: boolean, weekInMeso: number): Skel
   }, recovery)
 }
 
-function bikeWinter(recovery: boolean, weekInMeso: number): SkeletonSession {
+function bikeWinter(recovery: boolean, weekInMeso: number, hard = false): SkeletonSession {
+  const duration = hard
+    ? '2h40–3h40 outdoor / 2h–2h30 rulli'
+    : weekInMeso >= 2
+      ? '2h25–3h25 outdoor / 1h45–2h25 rulli'
+      : '100min'
   return makeSession({
     discipline: 'bike',
     title: 'Bici - Fondo Z2 con blocchi di forza',
-    duration: weekInMeso >= 2 ? '2h25–3h25 outdoor / 1h45–2h25 rulli' : '100min',
+    duration,
     focus: 'fondo aerobico e forza specifica',
     intensity: 'RPE 3-4 su 10 (Z2), blocchi in piedi RPE 6',
     day: 'Sabato',
     warmup: ['15min riscaldamento progressivo'],
     main: [
-      `Principale: ${weekInMeso >= 2 ? '2-3h' : '100min'} outdoor in Z2 (RPE 3-4), oppure 80-120min sui rulli a 80-90rpm`,
+      `Principale: ${hard ? '2h40-3h40' : weekInMeso >= 2 ? '2-3h' : '100min'} outdoor in Z2 (RPE 3-4), oppure ${hard ? '2h-2h30' : '80-120min'} sui rulli a 80-90rpm`,
       'Inserisci 4-6 blocchi: 9min facile + 1min al massimo rapporto in piedi',
     ],
     cooldown: ['Defaticamento 10min'],
     recoveryMain: [
-      '60-70min facili in Z2, senza blocchi di forza',
-      'Cadenza agile, zero fatica',
+      '70-110min facili in Z2 outdoor, oppure 45-70min sui rulli',
+      'Cadenza agile, zero fatica, nessun blocco di forza',
     ],
   }, recovery)
 }
@@ -462,7 +493,7 @@ function buildSessions(phase: MacroPhase, weekInMeso: number, isRecovery: boolea
 //   Dom  Corsa lunga (facoltativa)
   if (phase === 'transition' && month === 10) {
     return [
-      strengthA(isRecovery),
+      strengthA(isRecovery, 3, hard),
       runGroup(isRecovery),
       runOutdoor(isRecovery),
       treadmillRun(isRecovery),
@@ -470,10 +501,10 @@ function buildSessions(phase: MacroPhase, weekInMeso: number, isRecovery: boolea
       bikeTecnica(isRecovery),
       swimGroup(isRecovery),
       swimDry(isRecovery),
-      strengthCircuit(isRecovery, weekInMeso === 4 ? 2 : 3),
-      bikeWinter(isRecovery, weekInMeso),
+      strengthCircuit(isRecovery, hard ? 4 : weekInMeso === 4 ? 2 : 3),
+      bikeWinter(isRecovery, weekInMeso, hard),
       bikeRoller(isRecovery),
-      runLongOptional(isRecovery, '12-15km'),
+      runLongOptional(isRecovery, hard ? '14-17km' : '12-15km', hard),
     ]
   }
 
@@ -741,7 +772,7 @@ export function buildWeekSkeleton(date: Date): WeekSkeleton {
       'Il martedì sera la corsa è la seduta di gruppo con il coach, con il lavoro deciso da lui',
       'Le sedute di forza sono a corpo libero: nessuna attrezzatura, tecnica pulita e mai a cedimento',
       'Adatta sempre intensità e volumi alle tue sensazioni',
-      'Allenamenti non personalizzati: pensati per amatori 30-60 anni',
+      'Prescrizione collettiva per atleti FITRI: applica %FTP, zone CSS e ritmo T ai tuoi valori soglia; l\'RPE è un fallback dichiarato',
       isRecovery
         ? 'Settimana di scarico: recupera bene, dormi e idratati'
         : 'Se stanco, riduci il volume piuttosto che saltare tutto',
