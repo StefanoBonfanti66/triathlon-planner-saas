@@ -887,7 +887,9 @@ export async function handleGenerate(
       ai_prompt_used: `periodization=${skeleton.macroPhase}/meso${skeleton.weekInMeso}/recovery=${skeleton.isRecovery}; llm=${useAI ? llmResult!.model : `none (${llmResult?.kind ?? 'config-missing'})`}; numerical=${numericalIssues.length === 0 ? 'ok' : `${numericalIssues.length}-issues`}`,
       sources: [
         'Periodizzazione a regole: macro-fase stagionale + mesociclo 4 settimane',
-        useAI ? `Rendering LLM: ${llmResult!.model}` : `Rendering statico di fallback (causa: ${llmResult?.kind ?? 'config-missing'})`,
+        useAI
+          ? `Rendering LLM: ${llmResult!.model}`
+          : `Rendering statico di fallback (causa: ${llmResult?.kind ?? 'config-missing'}${llmResult && 'status' in llmResult && llmResult.status != null ? `; HTTP ${llmResult.status}` : ''}${llmResult && 'message' in llmResult && llmResult.message ? `; ${String(llmResult.message).slice(0, 300)}` : ''})`,
         `Validazione numerica prima del rendering: ${numericalIssues.length === 0 ? 'OK' : `${numericalIssues.length} anomalie (${numericalIssues.map((issue) => issue.code).join(', ')})`}`,
       ],
     }, { onConflict: 'team_id,year,week_number' })
