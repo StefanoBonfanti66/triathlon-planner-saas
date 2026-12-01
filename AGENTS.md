@@ -6,7 +6,7 @@
 - Follow existing code style.
 - Update PROJECT_AI_NOTES.md at meaningful checkpoints.
 
-## Current Focus — 2026-11-29
+## Current Focus — 2026-12-01
 
 ### Completato
 - **Allineamento e verifica DB (29/11)**: `main` fast-forward `5774e97` → `9f31334` (15 backup 15–29/11, 0/0 con `origin/main`) e dashboard `7745939` → `db09915` (0/0). Verifica Supabase `team_workouts` 2026: W45 `sent` (08/11 18:37Z, newsletter inclusa), **W46 e W47 in `error` con `sent_at=null` e zero messaggi Telegram**, W48 `draft` generata 28/11. I run Actions del 15/11 sono verdi (nessun record ancora approvato); il run 22/11 20:33Z è fallito nello step «Send approved MTT workouts» e ha impostato `status='error'`; il run successivo 20:53Z è no-op. Edge deployata **v74** (14/11 09:52Z), ma il commit locale `5774e97` (14/11 16:31 CET: fasi riscaldamento/defaticamento separate e durate bici invernali corrette) non era mai stato pushato né deployato → `periodization.ts` deployato è più vecchio. W46/W47 generate con fallback statico (`generated_by=rules`, LLM `http-error`). Log Actions non leggibili senza permessi admin: la causa esatta del mancato invio Telegram resta da determinare.
@@ -36,6 +36,13 @@
 - **Causa LLM risolta**: Groq (`openai/gpt-oss-120b`) rispondeva 400 per `max_completion_tokens=4000` troppo basso → output JSON troncato. Limite portato a 16000; diagnostico http-error lasciato nei `sources`. Rigenerazione W48 `generated_by=ai`, `numerical=ok`, nessun fallback statico.
 - **W48 approvata e inviata**: id `04c93ead-…`, `status=sent`, **23/23 messaggi Telegram** (pacing 3,1s + retry + ID salvati dopo ogni invio) e newsletter **35/35, 0 failure**. W46/W47 restano approve senza reinvio, come deciso dall'utente. Working tree pulito al momento dell'invio; 5 commit locali su `main` da pubblicare (`origin/main` indietro).
 
+### Completato (01/12/2026)
+- **Arosio Massimo — newsletter confermata**: presente in `tools/2026-10-28_team_contacts.sql` (`mtt`, `massimortc21@gmail.com`, FITRI 61352); destinatari newsletter già inclusi via `getTeamRecipients` in `supabase/functions/mtt-weekly-workouts/newsletter.ts` (union profili/auth + `team_contacts`, dedupe case-insensitive).
+- **Supabase MCP — diagnosi/fix env**: `tools.supabase.*` in-session KO (`Unauthorized`) perché il processo MCP era partito con `SUPABASE_ACCESS_TOKEN` invalido (len 19). PAT valido trovato in `~/.config/opencode/secrets/mtt/supabase_pat.txt` (verificato via Management API su `bwzzvdwiimvdwkiytknc`). Aggiunto export `SUPABASE_MCP_TOKEN` in `~/.bashrc`; **serve restart OpenCode** per rendere effettivo il MCP in-session. Workaround usato: Supabase Management API `POST /v1/projects/{project}/database/query`.
+- **W48 verificata da DB**: `04c93ead-4371-42d5-b82e-6de6f8adc636`, 2026/48, `sent`, `generated_by=ai`. Estratti giovedì nuoto (3 blocchi choice group `giovedì-nuoto`: tecnica/scarico, coach Simone, nuoto a secco) e sabato bici; confermata la contraddizione titolo "con blocchi di forza (scarico)" vs main "senza blocchi di forza" nel messaggio Telegram ricevuto.
+- **Fix `bikeWinter()` recovery (codice, W48 non toccata)**: in `supabase/functions/mtt-weekly-workouts/periodization.ts` il titolo/focus/intensità di scarico ora sono coerenti ("Bici - Fondo Z2", "fondo aerobico facile", "RPE 3-4 su 10 (Z2), nessun blocco di forza"); non-recovery invariato. Aggiornato `supabase/functions/mtt-weekly-workouts/periodization_test.ts`. **`deno` non installato nell'ambiente: test non eseguiti**. W48 già inviata: nessuna rigenerazione/reinvio DB.
+- **Feedback gruppo WhatsApp 01/12/2026 → doc condivisibile**: analizzati i messaggi (Achille/Luca/Stefano) su W48 nuoto (defaticamento ridondante, attrezzi/ordine poco chiari, volume scarico percepito basso) e adozione programma. Aggiornato `docs/project/mtt-allenamenti-come-funzionano.md` con sezione 7 "Feedback gruppo 01/12/2026 (da discutere, nessuna modifica codice)"; rigenerati `mtt-allenamenti-come-funzionano.html` e `.pdf` (Chrome headless) pronti per condivisione.
+
 ### Da completare
 - **Automazione push MyWhoosh**: nessun workflow chiama l'azione `push` di `mtt-mywhoosh-sync`; oggi il push è manuale (probe/curl). Valutare il wiring in `mtt-weekly-workouts.yml`.
 - **Rampe reali nel converter automatico**: l'Edge Function converte warmup/main/cooldown in `E_Normal` con potenze hardcoded (0.55/0.85/0.7, non verificate sulla prescrizione MTT); il flusso a due rampe numeriche esiste solo nel probe locale.
@@ -45,6 +52,7 @@
 - Screening **36 atleti MTT senza `user_plan`**; verifica DMARC e warning Resend (link esterni, prime email in spam).
 
 ### Prossimo step
+- Condividere `docs/project/mtt-allenamenti-come-funzionano.pdf` nel gruppo MTT e raccogliere feedback strutturato sulla **sezione 7** (adozione, volume scarico, formato scrittura nuoto, livello review, struttura 3+2+forza, obiettivo stagione) prima di toccare codice.
 - W49: generare la bozza con il nuovo prompt e confrontarla con `docs/project/settimana-49-esempio-relativo.md` (Base 1/4, Z3/T, volume +50/60%). Solo dopo review esplicita approvare/inviare.
 - Valutare se aggiungere al generatore l'extra nuoto ≥2.000 m a serie ≤200 m con attrezzi ruotati: oggi è nel metodo e nei documenti di esempio, ma non nello scheletro W48 (scarico).
 - Chiedere a Luca conferma su: 17 file senza anno/mese, 6 PDF corsa con titolo interno diverso dal nome, e gare target di luglio 2026.

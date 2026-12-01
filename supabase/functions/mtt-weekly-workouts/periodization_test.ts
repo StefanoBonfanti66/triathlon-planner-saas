@@ -228,7 +228,14 @@ Deno.test('recovery: separazione warmup/main/cooldown preservata', () => {
   const normal = buildWeekSkeleton(dateFromIsoWeek(2026, 46))
   const recovery = buildWeekSkeleton(dateFromIsoWeek(2026, 44))
   for (const week of [normal, recovery]) {
-    const sessions = week.sessions.filter((x) => ['bikeTecnica', 'Bici su rullo', 'Forza - Corpo libero (A)', 'Forza + corsa - Circuito (B)', 'Bici - Fondo Z2 con blocchi di forza'].includes(x.title))
+    const sessions = week.sessions.filter((x) => [
+      'bikeTecnica',
+      'Bici su rullo',
+      'Forza - Corpo libero (A)',
+      'Forza + corsa - Circuito (B)',
+      'Bici - Fondo Z2 con blocchi di forza',
+      'Bici - Fondo Z2 (scarico)',
+    ].includes(x.title))
     for (const s of sessions) {
       assert(s.warmup!.length > 0, `warmup non vuoto: ${s.title}`)
       assert(s.cooldown!.length > 0, `cooldown non vuoto: ${s.title}`)
@@ -244,7 +251,8 @@ Deno.test('recovery: separazione warmup/main/cooldown preservata', () => {
 
 Deno.test('recovery: bici fondo Z2 mantiene durate distinte outdoor e rulli', () => {
   const recovery = buildWeekSkeleton(dateFromIsoWeek(2026, 48))
-  const winter = recovery.sessions.find((s) => s.title.startsWith('Bici - Fondo Z2 con blocchi di forza'))!
+  const winter = recovery.sessions.find((s) => s.title.startsWith('Bici - Fondo Z2') && s.day === 'Sabato')!
+  assertEquals(winter.title, 'Bici - Fondo Z2 (scarico)')
   assertEquals(winter.duration, '1h35–2h15 outdoor / 1h10–1h35 rulli')
   const main = winter.mainOutline.join(' ')
   assert(main.includes('70-110min facili in Z2 outdoor'))

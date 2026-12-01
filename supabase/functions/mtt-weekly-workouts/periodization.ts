@@ -462,10 +462,12 @@ function bikeWinter(recovery: boolean, weekInMeso: number, hard = false): Skelet
       : '100min'
   return makeSession({
     discipline: 'bike',
-    title: 'Bici - Fondo Z2 con blocchi di forza',
+    title: recovery ? 'Bici - Fondo Z2' : 'Bici - Fondo Z2 con blocchi di forza',
     duration,
-    focus: 'fondo aerobico e forza specifica',
-    intensity: 'RPE 3-4 su 10 (Z2), blocchi in piedi RPE 6',
+    focus: recovery ? 'fondo aerobico facile' : 'fondo aerobico e forza specifica',
+    intensity: recovery
+      ? 'RPE 3-4 su 10 (Z2), nessun blocco di forza'
+      : 'RPE 3-4 su 10 (Z2), blocchi in piedi RPE 6',
     day: 'Sabato',
     warmup: ['15min riscaldamento progressivo'],
     main: [

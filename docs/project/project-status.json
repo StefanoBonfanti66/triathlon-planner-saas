@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-29",
+  "updated_at": "2026-12-01",
   "state": "active",
   "phase": "delivery",
-  "next_action": "Generare la bozza W49 con il prompt FITRI relativo e la validazione numerica, confrontarla con docs/project/settimana-49-esempio-relativo.md (Base 1/4, Z3/T, volume +50/60%) e mantenerla in draft fino a review esplicita; valutare l'extra nuoto >=2.000 m a serie <=200 m con attrezzi ruotati nello scheletro; chiedere a Luca conferma su 17 file senza anno/mese, 6 PDF corsa con titolo interno diverso e gare target di luglio 2026"
+  "next_action": "Condividere docs/project/mtt-allenamenti-come-funzionano.pdf nel gruppo MTT e raccogliere feedback strutturato (sezione 7: adozione, volume scarico, formato nuoto, livello review, struttura, obiettivo stagione) prima di toccare generatore/template; poi generare bozza W49 con prompt FITRI relativo + validazione numerica, confrontarla con docs/project/settimana-49-esempio-relativo.md e tenerla in draft fino a review esplicita"
 }

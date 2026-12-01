@@ -3,6 +3,7 @@
 > Documento richiesto dal gruppo MTT il 09/11/2026 (Achille, Luca Bacci) per chiarire il funzionamento attuale del servizio allenamenti e definire le modifiche da apportare.
 > Stato: **aggiornato il 12/11/2026**. La struttura 3 obbligatorie + 2 forza + facoltative e la disciplina `strength` sono implementate (step B); restano aperti memoria dell'archivio nel prompt (step C) e ancoraggio alle gare (step D).
 > **Metodo prescrittivo aggiornato (29/11/2026, bozza da validare):** [`metodo-allenamento-mtt.md`](metodo-allenamento-mtt.md). Questo documento descrive invece lo stato operativo del sistema.
+> **Aggiornamento 01/12/2026 (feedback chat gruppo):** aggiunta sezione 7 con i punti emersi da Achille/Luca/Stefano e le domande da decidere prima di toccare il codice.
 
 ## 1. In sintesi
 
@@ -130,3 +131,53 @@ Stato al 12/11/2026:
 - **B — fatto (12/11/2026)**: disciplina `strength`, struttura 3+2, nuoto in metri, agenda Telegram per giorno, sezione Forza in newsletter e app, editor admin.
 - **C — prossimo**: normalizzare l'archivio (OCR dei 119 file scansionati, in primis il 2026) e iniettarlo nel prompt del LLM e nel fallback statico.
 - **D — dopo**: ancoraggio alle gare/periodo e, in prospettiva, priorità alla disciplina più debole.
+
+## 7. Feedback gruppo 01/12/2026 (da discutere, nessuna modifica codice)
+
+> Fonte: chat WhatsApp MTT 01/12/2026 (Achille Albini, Luca Bacci, Stefano Bonfanti). Decisione di Luca: **"parliamone, non modificare codice, vediamo cosa vogliono"**.
+
+### 7.1 Punti emersi
+
+| # | Feedback | Chi | Tipo | Nota tecnica |
+|---|---|---|---|---|
+| 1 | "Non si capisce bene: 4x100 tavoletta e boccaglio" | Achille | Chiarezza testo | Il testo va riscritto esplicitando attrezzo per ogni serie (es. "4×100 m aerobico, tavoletta + boccaglio, rec 20\""). |
+| 2 | "400 con pull e poi dopo palette sembra messo a caso" | Achille | Chiarezza testo / qualità seduta | Nel blocco W48 "Nuoto - Tecnica e variazioni (scarico)" la sequenza attrezzi è compatta e ambigua; va resa lineare e leggibile. Da decidere anche se la progressione attrezzi è quella voluta dal metodo. |
+| 3 | "C'è il defaticamento due volte?" | Achille | Chiarezza testo | In W48 il corpo principale conteneva "200 m defaticamento dorso" e il blocco "Defaticamento" ripeteva "100–200 m dorso/remate rilassati". Ridondanza da eliminare: un solo defaticamento finale, chiaro. |
+| 4 | "Sono veramente troppo poco, capisco lo scarico" | Achille | Volume / metodo | W48 è settimana 4/4 di scarico (riduzione volume ~35% da regola). La percezione "troppo poco" va distinta: è solo comunicazione da spiegare meglio, oppure le soglie minime di scarico vanno alzate? |
+| 5 | "Chi segue il programma di noi???" | Achille | Adozione / processo | Serve capire chi segue il piano così com'è, chi lo modifica, chi non lo segue. Senza questo dato è difficile tarare complessità e volume. |
+| 6 | "Andrebbero sicuramente migliorati i programmi" | Luca | Qualità generale | Richiesta aperta: raccogliere esempi concreti (quale seduta, cosa cambiare, perché). |
+
+### 7.2 Caso concreto: W48 giovedì nuoto (inviato 29/11/2026)
+
+Settimana: **W48/2026 · Forza e tecnica (sett. 4/4 · scarico)**, `status=sent`.
+
+Blocco 1 Telegram (opzione autonoma): **"Nuoto - Tecnica e variazioni (scarico)"** — 40 min, facoltativo.
+
+| Sezione | Testo inviato | Problema segnalato |
+|---|---|---|
+| Riscaldamento | 400 m sciolti misti, ritmo molto leggero | — |
+| Parte principale | 4×50 m tecnica (pull buoy + palette) 15" rec; 400 m pull buoy facili CSS-5% (palette); 4×100 m aerobico 20" rec (tavoletta + boccaglio); 200 m defaticamento dorso | Ordine/attrezzi poco chiari; "defaticamento" dentro la parte principale |
+| Defaticamento | 100–200 m dorso o remate rilassati | Ridondante rispetto ai 200 m in parte principale |
+| Consigli | Presa sull'acqua con pull buoy; cadenza costante | Generici rispetto agli attrezzi usati |
+
+**Nota:** la settimana è già stata inviata; non si modifica il record storico. Le correzioni vanno discusse e applicate al generatore/template per le settimane future.
+
+### 7.3 Altri segnali recenti (da tenere presenti)
+
+- **W48 sabato bici**: titolo inviato "Fondo Z2 con blocchi di forza (scarico)" ma corpo "senza blocchi di forza". Correzione già applicata nel codice (`periodization.ts`, `bikeWinter()` recovery-aware) ma **non retroattiva** sulla settimana inviata.
+- **Massimo Arosio**: email newsletter presente in `team_contacts` (`massimortc21@gmail.com`, FITRI 61352) — confermato in chat da Luca/Stefano; è già nel flusso destinatari.
+
+### 7.4 Domande da chiudere prima di modificare codice
+
+1. **Adozione**: chi usa gli allenamenti MTT così come escono? Chi li adatta? Chi non li usa? (basta un sondaggio rapido in chat).
+2. **Scarico**: il volume ridotto va solo spiegato meglio nel messaggio, oppure va alzato il minimo (es. nuoto da 40 a 50-60 min anche in scarico)?
+3. **Scrittura nuoto**: formato preferito? Es. una riga per serie con attrezzo esplicito, recupero e obiettivo; niente "defaticamento" dentro la parte principale.
+4. **Qualità vs automazione**: preferite più controllo manuale admin prima dell'invio (review obbligatoria con checklist) o migliorare la generazione automatica?
+5. **Struttura desiderata**: confermare "3 obbligatorie + 2 forza + facoltative sulla disciplina debole" e dove inserire eventuale palestra/corpo libero rispetto alle sedute già presenti.
+6. **Obiettivo stagione**: gare/periodo target (es. luglio 2026) per ancorare carichi e progressioni.
+
+### 7.5 Prossimo passo proposto
+
+1. Stefano condivide questo documento (o estratto sezione 7) nel gruppo.
+2. Raccolta feedback strutturato (anche solo risposte numerate ai punti 7.4).
+3. Solo dopo: tradurre le decisioni in modifiche a `periodization.ts` / prompt LLM / template Telegram-newsletter, con test e review prima dell'invio.
