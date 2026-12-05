@@ -150,6 +150,57 @@ jobs:
                 process.exitCode = 1;
               } else {
                 console.log('Sent successfully:', data);
+                // Robustness: la risposta di send include anche il risultato
+                // della newsletter (best-effort). Se fallisce, lo segnaliamo
+                // in modo visibile nei log del workflow.
+                if (data?.newsletter?.error || data?.newsletter?.failed > 0) {
+                  console.error(
+                    'Newsletter error:',
+                    data.newsletter.error ||
+                      `${data.newsletter.failed}/${data.newsletter.total} email fallite`
+                  );
+                  process.exitCode = 1;
+                }
+              }
+            }
+
+            // Prepara la settimana successiva come draft (solo run programmata)
+            // così gli admin possono modificarla durante la settimana prima di domenica.
+            if (isScheduled && approved.length > 0) {
+              const nextMonday = new Date(target.getTime());
+              const targetDay = target.getUTCDay() || 7; // 1=Lun … 7=Dom
+              nextMonday.setUTCDate(target.getUTCDate() - (targetDay - 1) + 7);
+              const nextYear = nextMonday.getUTCFullYear();
+              const nextWeekNumber = getISOWeek(nextMonday);
+
+              const { data: existingNext } = await supabase
+                .from('team_workouts')
+                .select('id, status')
+                .eq('team_id', 'mtt')
+                .eq('year', nextYear)
+                .eq('week_number', nextWeekNumber);
+
+              if (!existingNext || existingNext.length === 0) {
+                const { error: genError } = await supabase.functions.invoke(
+                  'mtt-weekly-workouts',
+                  {
+                    body: {
+                      action: 'generate',
+                      year: nextYear,
+                      week_number: nextWeekNumber,
+                    },
+                  }
+                );
+                if (genError) {
+                  console.error('Generate next week error:', genError);
+                  process.exitCode = 1;
+                } else {
+                  console.log(`Prepared next week ${nextWeekNumber}/${nextYear} as draft`);
+                }
+              } else {
+                console.log(
+                  `Next week ${nextWeekNumber}/${nextYear} already exists (${existingNext.length} workout(s)) — generation skipped`
+                );
               }
             }
           }
