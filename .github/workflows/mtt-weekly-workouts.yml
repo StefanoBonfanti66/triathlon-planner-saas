@@ -70,17 +70,27 @@ jobs:
 
             // Calcolo ISO 8601 della settimana (allineato al frontend e a periodization.ts)
             function getISOWeek(d) {
-              const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+              const date = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
               const dayNum = date.getUTCDay() || 7;
               date.setUTCDate(date.getUTCDate() + 4 - dayNum);
               const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
               return Math.ceil(((date.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
             }
 
-            const year = now.getFullYear();
-            const weekNumber = getISOWeek(now);
+            const isScheduled = process.env.GITHUB_EVENT === 'schedule';
 
-            console.log(`Checking workouts for week ${weekNumber}/${year}`);
+            // La domenica il cron deve inviare la settimana che inizia lunedì
+            // (così gli atleti possono caricarla su Garmin/calendario), non
+            // quella che si sta chiudendo. Il dispatch manuale resta sulla
+            // settimana corrente e non auto-approva.
+            const target = new Date(now.getTime());
+            if (isScheduled) target.setUTCDate(target.getUTCDate() + 1);
+
+            const year = target.getUTCFullYear();
+            const weekNumber = getISOWeek(target);
+            const autoApprove = isScheduled;
+
+            console.log(`Checking workouts for week ${weekNumber}/${year} (autoApprove=${autoApprove})`);
 
             const { data: workouts, error } = await supabase
               .from('team_workouts')
@@ -88,19 +98,47 @@ jobs:
               .eq('team_id', 'mtt')
               .eq('year', year)
               .eq('week_number', weekNumber)
-              .eq('status', 'approved');
+              .in('status', ['approved', 'draft']);
 
             if (error) {
               console.error('Error:', error);
               process.exit(1);
             }
 
-            if (!workouts || workouts.length === 0) {
+            let approved = (workouts || []).filter((w) => w.status === 'approved');
+
+            // Rete di sicurezza: se nessuno ha approvato la settimana entro le
+            // 16:00 di domenica, approva i draft generati e validati
+            // (numerical=ok) e inviali. Un draft non valido resta fermo.
+            if (autoApprove && approved.length === 0) {
+              const candidates = (workouts || []).filter(
+                (w) =>
+                  w.status === 'draft' &&
+                  typeof w.ai_prompt_used === 'string' &&
+                  w.ai_prompt_used.includes('numerical=ok')
+              );
+              for (const candidate of candidates) {
+                const { error: approveError } = await supabase
+                  .from('team_workouts')
+                  .update({ status: 'approved' })
+                  .eq('id', candidate.id)
+                  .eq('status', 'draft');
+                if (approveError) {
+                  console.error('Auto-approve error:', approveError);
+                  process.exitCode = 1;
+                } else {
+                  console.log(`Auto-approved draft ${candidate.id} (${candidate.generated_by || 'unknown'})`);
+                  approved.push({ ...candidate, status: 'approved' });
+                }
+              }
+            }
+
+            if (approved.length === 0) {
               console.log('No approved workouts to send');
               return;
             }
 
-            for (const workout of workouts) {
+            for (const workout of approved) {
               console.log(`Sending workout ${workout.id}`);
               const { data, error: sendError } = await supabase.functions.invoke('mtt-weekly-workouts', {
                 body: { action: 'send', workout_id: workout.id }
