@@ -915,6 +915,13 @@ if (import.meta.main) {
       })
     }
 
+      let action: string | undefined
+      let year: number | undefined
+      let week_number: number | undefined
+      let workout_id: string | undefined
+      let chat_id: string | undefined
+      let test_email: string | undefined
+
     try {
       const supabaseClient = createClient(
         Deno.env.get('SUPABASE_URL') ?? '',
@@ -924,10 +931,10 @@ if (import.meta.main) {
 
       await requireMttAdmin(supabaseClient, req)
 
-      const { action, year, week_number, workout_id, chat_id, test_email } = await req.json()
+      ;({ action, year, week_number, workout_id, chat_id, test_email } = await req.json())
 
       if (action === 'generate') {
-        const { data } = await handleGenerate(supabaseClient, year, week_number)
+        const { data } = await handleGenerate(supabaseClient, year!, week_number!)
         return new Response(JSON.stringify({ success: true, workout: data }), {
           headers: { ...headers, 'Content-Type': 'application/json' },
         })
@@ -1159,6 +1166,28 @@ if (import.meta.main) {
 
     throw new Error('Azione non supportata')
   } catch (error: any) {
+    // Notifica di errore su Telegram (best-effort, non blocca la risposta)
+    try {
+      const token = Deno.env.get('TELEGRAM_BOT_TOKEN')
+      const chatId = '-1003768497074' // admin_telegram_chat_id del team MTT
+      if (token && chatId) {
+        const actionName = typeof action === 'string' ? action : 'sconosciuta'
+        const yearInfo = typeof year === 'number' ? ` (${year})` : ''
+        const weekInfo = typeof week_number === 'number' ? ` settimana ${week_number}` : ''
+        await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: `⚠️ *Errore Edge Function mtt-weekly-workouts*\nAzione: \`${actionName}\`${weekInfo}${yearInfo}\nErrore: ${error.message || String(error)}`,
+            parse_mode: 'Markdown',
+            disable_web_page_preview: true,
+          }),
+        })
+      }
+    } catch {
+      // non bloccare se nemmeno la notifica Telegram riesce
+    }
     return new Response(JSON.stringify({ error: error.message }), {
       headers: { ...headers, 'Content-Type': 'application/json' },
       status: 400,

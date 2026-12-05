@@ -44,18 +44,18 @@ jobs:
         run: |
           git config --global user.name "Backup Bot"
           git config --global user.email "sbonfanti@hotmail.com"
-          
+            
           # 1. Sincronizza con il remoto (senza reset --hard; i file backup sono in .gitignore quindi sopravvivono)
           git fetch origin main
           git checkout main
-          
+            
           # 2. Riapplica i file di backup generati in questo run
           # (I file in backups/latest sono stati generati nello step precedente e non sono stati toccati dal reset)
           mkdir -p backups_history
           TIMESTAMP=$(date +%Y-%m-%d)
           mkdir -p "backups_history/$TIMESTAMP"
           cp -r backups/latest/* "backups_history/$TIMESTAMP/"
-          
+            
           # 3. Commit e Push
           git add backups_history/
           if git diff --staged --quiet; then
@@ -63,4 +63,24 @@ jobs:
           else
             git commit -m "📦 Daily Backup: $TIMESTAMP"
             git push origin main
+          fi
+
+      - name: Notify Backup Result on Telegram
+        if: always()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: -1003768497074
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${TELEGRAM_CHAT_ID}" \
+              -d "text=✅ *Backup Supabase riuscito*\n$(date +%Y-%m-%d)\nTutti i dati sono stati salvati su GitHub." \
+              -d "parse_mode=Markdown" \
+              -d "disable_web_page_preview=true" > /dev/null || true
+          else
+            curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+              -d "chat_id=${TELEGRAM_CHAT_ID}" \
+              -d "text=❌ *Backup Supabase FALLITO*\n$(date +%Y-%m-%d)\nStato del job: ${{ job.status }}" \
+              -d "parse_mode=Markdown" \
+              -d "disable_web_page_preview=true" > /dev/null || true
           fi

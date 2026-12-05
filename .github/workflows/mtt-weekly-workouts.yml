@@ -38,6 +38,8 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           GITHUB_EVENT: ${{ github.event_name }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: -1003768497074
         run: |
           node << 'SCRIPT'
           const { createClient } = require('@supabase/supabase-js');
@@ -47,6 +49,30 @@ jobs:
             process.env.SUPABASE_SERVICE_ROLE_KEY,
             { auth: { persistSession: false } }
           );
+
+          const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
+          const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
+
+          async function sendTelegram(text) {
+            if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
+              console.log('Telegram non configurato, salto notifica.');
+              return;
+            }
+            try {
+              await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  chat_id: TELEGRAM_CHAT_ID,
+                  text,
+                  parse_mode: 'Markdown',
+                  disable_web_page_preview: true,
+                }),
+              });
+            } catch (e) {
+              console.error('Errore invio notifica Telegram:', e);
+            }
+          }
 
             async function sendApproved() {
             const now = new Date();
@@ -129,6 +155,7 @@ jobs:
                 } else {
                   console.log(`Auto-approved draft ${candidate.id} (${candidate.generated_by || 'unknown'})`);
                   approved.push({ ...candidate, status: 'approved' });
+                  await sendTelegram(`🔄 *Auto-approvata settimana ${weekNumber}/${year}*\nDraft validato (numerical=ok) approvato automaticamente alle 16:00.`);
                 }
               }
             }
@@ -148,6 +175,7 @@ jobs:
                 console.error('Send error:', sendError);
                 await supabase.from('team_workouts').update({ status: 'error' }).eq('id', workout.id);
                 process.exitCode = 1;
+                await sendTelegram(`❌ *Errore invio settimana ${weekNumber}/${year}*\n${workout.content?.title || workout.id}\nErrore: ${sendError.message || String(sendError)}`);
               } else {
                 console.log('Sent successfully:', data);
                 // Robustness: la risposta di send include anche il risultato
@@ -160,6 +188,9 @@ jobs:
                       `${data.newsletter.failed}/${data.newsletter.total} email fallite`
                   );
                   process.exitCode = 1;
+                  await sendTelegram(`⚠️ *Newsletter fallita per settimana ${weekNumber}/${year}*\n${workout.content?.title || workout.id}\n${data.newsletter.error || data.newsletter.failed + '/' + data.newsletter.total + ' email fallite'}`);
+                } else {
+                  await sendTelegram(`✅ *Settimana ${weekNumber}/${year} inviata*\n${workout.content?.title}\nTelegram + newsletter consegnati.`);
                 }
               }
             }
@@ -194,8 +225,10 @@ jobs:
                 if (genError) {
                   console.error('Generate next week error:', genError);
                   process.exitCode = 1;
+                  await sendTelegram(`❌ *Errore generazione settimana ${nextWeekNumber}/${nextYear}*\n${genError.message || String(genError)}`);
                 } else {
                   console.log(`Prepared next week ${nextWeekNumber}/${nextYear} as draft`);
+                  await sendTelegram(`📅 *Settimana ${nextWeekNumber}/${nextYear} preparata*\nBozza generata come draft. Puoi modificarla dall'app prima di domenica.`);
                 }
               } else {
                 console.log(
