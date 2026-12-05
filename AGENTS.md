@@ -43,6 +43,18 @@
 - **Fix `bikeWinter()` recovery (codice, W48 non toccata)**: in `supabase/functions/mtt-weekly-workouts/periodization.ts` il titolo/focus/intensità di scarico ora sono coerenti ("Bici - Fondo Z2", "fondo aerobico facile", "RPE 3-4 su 10 (Z2), nessun blocco di forza"); non-recovery invariato. Aggiornato `supabase/functions/mtt-weekly-workouts/periodization_test.ts`. **`deno` non installato nell'ambiente: test non eseguiti**. W48 già inviata: nessuna rigenerazione/reinvio DB.
 - **Feedback gruppo WhatsApp 01/12/2026 → doc condivisibile**: analizzati i messaggi (Achille/Luca/Stefano) su W48 nuoto (defaticamento ridondante, attrezzi/ordine poco chiari, volume scarico percepito basso) e adozione programma. Aggiornato `docs/project/mtt-allenamenti-come-funzionano.md` con sezione 7 "Feedback gruppo 01/12/2026 (da discutere, nessuna modifica codice)"; rigenerati `mtt-allenamenti-come-funzionano.html` e `.pdf` (Chrome headless) pronti per condivisione.
 
+### Completato (05/12/2026)
+- **W49 archiviata (non inviata)**: riportata a `status='draft'` via DB; nessuna riga W50 preesistente. W49 copre 30/11–6/12 e l'invio automatico domenicale prende la settimana ISO corrente (quella che si chiude), non la successiva. Utente ha deciso di archiviare W49 e inviare W50 domenica pomeriggio per dare tempo di preparazione agli atleti (Garmin Connect).
+- **W50 generata come draft**: id `091bf864-d1fb-458d-ad99-68906063976c`, year 2026 week 50, `generated_by=ai`, `numerical=ok`, Base 2/4, titolo 'Allenamenti MTT - Settimana 50/2026 · Base (sett. 2/4)', subject newsletter 'Allenamenti MTT · Settimana 50/2026 — Base (2/4)', legenda E/T/Z2/RPE/rec/allunghi nell'intro, 0 sprint/scatto/Z4, 0 '/100 m' nei run, unità corsa in s/km. Verificata da DB.
+- **Workflow domenicale aggiornato su `main`** (pushato): target settimana successiva (lunedì dopo domenica), auto-approva i draft con `numerical=ok` alle 16:00 Europe/Rome, invia su Telegram + newsletter, prepara la settimana successiva come draft se non esiste già. Il dispatch manuale resta sulla settimana corrente e non auto-approva.
+- **Workflow più robusto** (pushato su `main`): controlla errore newsletter nella risposta di `send` (exit code 1 se fallisce, anche se Telegram è partito); notifica errore generazione settimana successiva.
+- **Notifiche Telegram eventi applicazione** (pushato su `main`, fix `chat_id` in sospeso di commit):
+  - Workflow invio allenamenti: notifica successo/errore invio, errore newsletter, auto-approvazione, preparazione settimana successiva.
+  - Workflow backup Supabase: notifica successo/errore backup giornaliero.
+  - Edge Function `mtt-weekly-workouts`: notifica di errore (best-effort) per qualsiasi azione fallita.
+  - Chat destinatario: chat personale Stefano `8167454134` su bot `@zbn_ops_bot` (modifica chat_id da gruppo MTT `-5117971075` a personale su 3 file, modifiche non ancora committate).
+- **Token Telegram configurati**: `TELEGRAM_BOT_TOKEN` = `@zbn_ops_bot` su GitHub Actions (segreto impostato via `gh secret set`); `TELEGRAM_BOT_TOKEN` = `@saas_planner_bot` (originale) ripristinato su Supabase Edge Functions per invio allenamenti al gruppo MTT. Test di invio a Stefano personale riuscito.
+
 ### Da completare
 - **Automazione push MyWhoosh**: nessun workflow chiama l'azione `push` di `mtt-mywhoosh-sync`; oggi il push è manuale (probe/curl). Valutare il wiring in `mtt-weekly-workouts.yml`.
 - **Rampe reali nel converter automatico**: l'Edge Function converte warmup/main/cooldown in `E_Normal` con potenze hardcoded (0.55/0.85/0.7, non verificate sulla prescrizione MTT); il flusso a due rampe numeriche esiste solo nel probe locale.
@@ -50,10 +62,9 @@
 - **Step C**: completare la normalizzazione (OCR dei 119 scansionati, in primis 2026) e iniettare l'archivio nel prompt LLM + fallback statico. Il parso dei docx testuali può partire dai piani `allenamento nuoto bici corsa` 2023-12 → 2025.
 - **Immagini + testo** nei workout (oggi solo testo); proprietario definitivo del bot.
 - Screening **36 atleti MTT senza `user_plan`**; verifica DMARC e warning Resend (link esterni, prime email in spam).
+- **Committare e pushare le 3 modifiche chat_id** (workflows + Edge Function) attualmente non staged su `feat/base-fitri-alignment`.
 
 ### Prossimo step
+- Attendere invio automatico W50 domani 6/12 alle 16:00 Europe/Rome (workflow su `main` con auto-approve + notifiche Telegram). Verificare consegna Telegram gruppo + newsletter. Preparare W51 se necessaria.
 - Condividere `docs/project/mtt-allenamenti-come-funzionano.pdf` nel gruppo MTT e raccogliere feedback strutturato sulla **sezione 7** (adozione, volume scarico, formato scrittura nuoto, livello review, struttura 3+2+forza, obiettivo stagione) prima di toccare codice.
-- W49: generare la bozza con il nuovo prompt e confrontarla con `docs/project/settimana-49-esempio-relativo.md` (Base 1/4, Z3/T, volume +50/60%). Solo dopo review esplicita approvare/inviare.
-- Valutare se aggiungere al generatore l'extra nuoto ≥2.000 m a serie ≤200 m con attrezzi ruotati: oggi è nel metodo e nei documenti di esempio, ma non nello scheletro W48 (scarico).
 - Chiedere a Luca conferma su: 17 file senza anno/mese, 6 PDF corsa con titolo interno diverso dal nome, e gare target di luglio 2026.
-- Immagini nei workout e automazione push MyWhoosh: **stand by** su richiesta dell'utente.

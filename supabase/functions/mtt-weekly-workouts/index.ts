@@ -1169,7 +1169,7 @@ if (import.meta.main) {
     // Notifica di errore su Telegram (best-effort, non blocca la risposta)
     try {
       const token = Deno.env.get('TELEGRAM_BOT_TOKEN')
-      const chatId = '-1003768497074' // admin_telegram_chat_id del team MTT
+      const chatId = '8167454134' // chat personale di Stefano Bonfanti
       if (token && chatId) {
         const actionName = typeof action === 'string' ? action : 'sconosciuta'
         const yearInfo = typeof year === 'number' ? ` (${year})` : ''

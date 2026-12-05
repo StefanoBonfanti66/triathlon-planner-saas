@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-04",
+  "updated_at": "2026-12-05",
   "state": "active",
   "phase": "Manutenzione",
-  "next_action": "Condividere docs/project/mtt-allenamenti-come-funzionano.pdf nel gruppo MTT e raccogliere feedback strutturato (sezione 7: adozione, volume scarico, formato nuoto, livello review, struttura, obiettivo stagione) prima di toccare generatore/template; poi generare bozza W49 con prompt FITRI relativo + validazione numerica, confrontarla con docs/project/settimana-49-esempio-relativo.md e tenerla in draft fino a review esplicita"
+  "next_action": "Attendere invio automatico W50 domani 6/12 alle 16:00 Europe/Rome (workflow su main con auto-approve + notifiche Telegram). Verificare consegna Telegram gruppo + newsletter. Preparare W51 se necessaria."
 }
