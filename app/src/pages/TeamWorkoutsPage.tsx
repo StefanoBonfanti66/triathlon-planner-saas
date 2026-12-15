@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { supabase } from '../supabaseClient';
 import { getTeamWorkouts, TeamWorkout, WeeklyWorkoutContent, WorkoutBlock } from '../lib/mttWorkouts';
 import { Calendar, Waves, Bike, Activity, Dumbbell, ChevronDown, ChevronUp, Image as ImageIcon } from 'lucide-react';
 

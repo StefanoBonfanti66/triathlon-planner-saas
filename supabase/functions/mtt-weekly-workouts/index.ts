@@ -65,7 +65,6 @@ type LlmCause =
 
 export type { LlmCause }
 export type { LlmResult }
-export { workoutJsonSchema, disciplineBlockSchema, toContentBlock, skeletonTitle, CHOICE_GROUP_MESSAGE, buildTelegramDayMessages }
 
 interface LlmTokens {
   prompt?: number
@@ -265,28 +264,6 @@ export function renderStaticContent(skeleton: WeekSkeleton, year: number, weekNu
   }
 }
 
-function parseJsonLoose(text: string): { value: unknown | null; error: string | null } {
-  let t = text.trim()
-  // Rimuovi BOM e caratteri di controllo iniziali
-  t = t.replace(/^\uFEFF|\u0000/g, '')
-  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  if (fence) t = fence[1].trim()
-  const start = t.indexOf('{')
-  const end = t.lastIndexOf('}')
-  if (start === -1 || end === -1 || end <= start) return { value: null, error: 'nessuna parentesi graffa trovata' }
-  const jsonStr = t.slice(start, end + 1)
-  try {
-    return { value: JSON.parse(jsonStr), error: null }
-  } catch {
-    // Tentativo di riparazione: rimuovi virgole trailing prima di } o ]
-    const fixed = jsonStr.replace(/,\s*}/g, '}').replace(/,\s*]/g, ']')
-    try {
-      return { value: JSON.parse(fixed), error: null }
-    } catch {
-      return { value: null, error: 'JSON non valido dopo riparazione' }
-    }
-  }
-}
 
 export function validateContent(c: unknown, skeleton: WeekSkeleton): string | null {
   if (!c || typeof c !== 'object') return 'non è un oggetto'
@@ -482,6 +459,8 @@ const workoutJsonSchema = {
     },
   },
 }
+
+export { workoutJsonSchema, disciplineBlockSchema, toContentBlock, skeletonTitle, CHOICE_GROUP_MESSAGE, buildTelegramDayMessages }
 
 function llmLog(kind: LlmCause, extra: Record<string, unknown>): void {
   try {
@@ -1126,7 +1105,8 @@ if (import.meta.main) {
         try {
           newsletter = await dispatchNewsletter(supabaseClient, workout, null)
         } catch (e) {
-          newsletter = { error: e instanceof Error ? e.message : String(e) }
+          console.error(e)
+          newsletter = { error: 'Errore invio newsletter' }
         }
       }
 
@@ -1188,7 +1168,8 @@ if (import.meta.main) {
     } catch {
       // non bloccare se nemmeno la notifica Telegram riesce
     }
-    return new Response(JSON.stringify({ error: error.message }), {
+    console.error(error)
+    return new Response(JSON.stringify({ error: 'Errore interno' }), {
       headers: { ...headers, 'Content-Type': 'application/json' },
       status: 400,
     })
