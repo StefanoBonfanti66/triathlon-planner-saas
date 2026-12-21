@@ -8,6 +8,34 @@
 -- Idempotente: eseguibile più volte in sicurezza.
 -- Transazionale: ogni blocco DO è atomico.
 
+-- PRECHECK DIAGNOSTICA: stato attuale colonne e vincoli prima della migrazione
+DO $$
+DECLARE
+  col_retry text;
+  col_last_error text;
+  col_last_attempt text;
+  chk_status text;
+  chk_retry text;
+BEGIN
+  SELECT column_name INTO col_retry FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'team_workouts' AND column_name = 'retry_count';
+  SELECT column_name INTO col_last_error FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'team_workouts' AND column_name = 'last_error';
+  SELECT column_name INTO col_last_attempt FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'team_workouts' AND column_name = 'last_attempt_at';
+  SELECT conname INTO chk_status FROM pg_constraint
+    WHERE conrelid = 'public.team_workouts'::regclass AND conname = 'team_workouts_status_valid';
+  SELECT conname INTO chk_retry FROM pg_constraint
+    WHERE conrelid = 'public.team_workouts'::regclass AND conname = 'team_workouts_retry_count_range';
+
+  RAISE NOTICE 'PRECHECK L3: retry_count=%, last_error=%, last_attempt_at=%, chk_status=%, chk_retry=%',
+    col_retry, col_last_error, col_last_attempt, chk_status, chk_retry;
+
+  IF col_retry IS NULL OR col_last_error IS NULL OR col_last_attempt IS NULL THEN
+    RAISE NOTICE 'ATTENZIONE: colonne mancanti. Applicare UP prima del deploy del workflow.';
+  END IF;
+END $$;
+
 -- UP
 BEGIN;
 
@@ -56,6 +84,28 @@ CREATE INDEX IF NOT EXISTS idx_team_workouts_retry
 COMMENT ON COLUMN public.team_workouts.retry_count IS 'Numero di tentativi di invio falliti (max 3).';
 COMMENT ON COLUMN public.team_workouts.last_error IS 'Ultimo errore di invio (sanitizzato, senza segreti).';
 COMMENT ON COLUMN public.team_workouts.last_attempt_at IS 'Timestamp dell\'ultimo tentativo di invio.';
+
+-- BACKFILL: assegna retry_count=0 ai record esistenti che non lo hanno (pre-L3)
+DO $$
+BEGIN
+  UPDATE public.team_workouts
+    SET retry_count = 0
+    WHERE retry_count IS NULL;
+  RAISE NOTICE 'BACKFILL L3: % record aggiornati con retry_count=0', FOUND;
+END $$;
+
+-- DOPPIA STAGING OUTPUT: conferma stato post-migrazione
+DO $$
+DECLARE
+  tot int;
+  err int;
+  snd int;
+BEGIN
+  SELECT count(*) INTO tot FROM public.team_workouts;
+  SELECT count(*) INTO err FROM public.team_workouts WHERE status = 'error';
+  SELECT count(*) INTO snd FROM public.team_workouts WHERE status = 'sent';
+  RAISE NOTICE 'STAGING L3 POST: total=%, error=%, sent=%', tot, err, snd;
+END $$;
 
 COMMIT;
 

@@ -3,9 +3,13 @@ name: MTT Weekly Workouts - Send Sunday 16:00
 # ================================================================================
 # PR CHECKLIST (prima del merge su main):
 # 1. Applicare migrazione L3: tools/migrations/2026-12-21_mtt_team_workouts_retry.sql
-# 2. Deploy Edge Function mtt-weekly-workouts (con TELEGRAM_ERROR_CHAT_ID secret)
-# 3. Merge questo branch su main
-# 4. W52: inviare SOLO con workflow_dispatch manuale, dopo conferma di Stefano
+#    (precheck diagnostica + backfill retry_count=0 + CHECK vincoli)
+# 2. Verificare L3 applicata: colonne retry_count/last_error/last_attempt_at presenti
+# 3. Deploy Edge Function mtt-weekly-workouts (accetta 'sending', non sovrascrive message_ids)
+# 4. Smoke test: workflow_dispatch su settimana test, verifica invio Telegram + status='sent'
+# 5. Merge questo branch su main (solo dopo L3 + Edge deploy + smoke test OK)
+# 6. Rollback: se problemi, revert branch + DROP colonne/vincoli L3 (blocco DOWN in migration)
+# 7. W52: inviare SOLO con workflow_dispatch manuale, dopo conferma esplicita di Stefano
 # ================================================================================
 
 on:
@@ -248,14 +252,11 @@ jobs:
             }
 
             // ---------- 1. Retry UN SOLO record in 'error' (max3, stesso run, backoff esponenziale) ----------
-            // ORDER BY last_attempt_at ASC: il più vecchio first. Un solo candidato per dispatch.
+            // ORDER BY id ASC come tie-breaker deterministico: il più vecchio per id viene ritentato first.
+            // Un solo candidato per dispatch per evitare race condition.
             const errorWorkouts = workouts
               .filter((w) => shouldRetryError(w, MAX_RETRY))
-              .sort((a, b) => {
-                const da = a.last_attempt_at ? new Date(a.last_attempt_at).getTime() : 0
-                const db = b.last_attempt_at ? new Date(b.last_attempt_at).getTime() : 0
-                return da - db
-              })
+              .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
               .slice(0, 1);
             for (const ew of errorWorkouts) {
               const nextRetry = (ew.retry_count ?? 0) + 1;
