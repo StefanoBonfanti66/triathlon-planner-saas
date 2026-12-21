@@ -15,7 +15,6 @@ import {
 } from './newsletter.ts'
 
 const MTT_ADMIN_EMAILS = ['sbonfanti@hotmail.com', 'bonfantistefano4@gmail.com']
-const MTT_FALLBACK_CHAT_ID = '-5117971075'
 const CHOICE_GROUP_MESSAGE = '*Scegli una sola opzione per questo giorno: gruppo con Simone oppure una delle due alternative autonome.*\n\n'
 // Telegram consiglia al massimo ~20 messaggi/minuto per chat di gruppo.
 const TELEGRAM_SEND_INTERVAL_MS = 3100
@@ -26,6 +25,13 @@ export function telegramRetryDelayMs(status: number, retryAfterSeconds: number |
   if (status !== 429 && status < 500) return null
   if (retryAfterSeconds !== null && retryAfterSeconds > 0) return (retryAfterSeconds + 1) * 1000
   return 2 ** attempt * 1000
+}
+
+/** Sanitizza messaggi di errore per i log: troncamento e mascheramento di stringhe lunghe. */
+function sanitizeErrorLocal(err: any): string {
+  if (!err) return 'errore sconosciuto'
+  const msg = String(err?.message ?? err)
+  return msg.replace(/[A-Za-z0-9_\-]{20,}/g, '[TOKEN_REDACTED]').slice(0, 300)
 }
 
 const DISCIPLINES: Discipline[] = ['swim', 'bike', 'run', 'strength']
@@ -946,7 +952,10 @@ if (import.meta.main) {
         ? chat_id.trim()
         : null
 
-      const chatId = overrideChatId || team?.telegram_chat_id || MTT_FALLBACK_CHAT_ID
+      const chatId = overrideChatId || team?.telegram_chat_id
+
+      if (!chatId) throw new Error('chat_id non configurato per il team')
+
       const token = Deno.env.get('TELEGRAM_BOT_TOKEN')
 
       if (!token) throw new Error('TELEGRAM_BOT_TOKEN non configurato')
@@ -1085,7 +1094,7 @@ if (import.meta.main) {
           .from('team_workouts')
           .update({
             status: 'error',
-            last_error: (sendError as any)?.message ?? String(sendError),
+            last_error: sanitizeErrorLocal(sendError),
             last_attempt_at: new Date().toISOString(),
           })
           .eq('id', workout_id)
@@ -1153,11 +1162,13 @@ if (import.meta.main) {
 
     throw new Error('Azione non supportata')
   } catch (error: any) {
-    // Notifica di errore su Telegram (best-effort, non blocca la risposta)
+    // Notifica di errore su Telegram (best-effort, non blocca la risposta).
+    // La chat di destinazione deve essere configurata come secret dell'Edge Function
+    // (TELEGRAM_ERROR_CHAT_ID); nessun chat ID è hardcoded.
     try {
       const token = Deno.env.get('TELEGRAM_BOT_TOKEN')
-      const chatId = '8167454134' // chat personale di Stefano Bonfanti
-      if (token && chatId) {
+      const errorChatId = Deno.env.get('TELEGRAM_ERROR_CHAT_ID')
+      if (token && errorChatId) {
         const actionName = typeof action === 'string' ? action : 'sconosciuta'
         const yearInfo = typeof year === 'number' ? ` (${year})` : ''
         const weekInfo = typeof week_number === 'number' ? ` settimana ${week_number}` : ''
@@ -1165,8 +1176,8 @@ if (import.meta.main) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            chat_id: chatId,
-            text: `⚠️ *Errore Edge Function mtt-weekly-workouts*\nAzione: \`${actionName}\`${weekInfo}${yearInfo}\nErrore: ${error.message || String(error)}`,
+            chat_id: errorChatId,
+            text: `⚠️ *Errore Edge Function mtt-weekly-workouts*\nAzione: \`${actionName}\`${weekInfo}${yearInfo}\nErrore: ${sanitizeErrorLocal(error)}`,
             parse_mode: 'Markdown',
             disable_web_page_preview: true,
           }),
@@ -1175,7 +1186,7 @@ if (import.meta.main) {
     } catch {
       // non bloccare se nemmeno la notifica Telegram riesce
     }
-    console.error(error)
+    console.error(sanitizeErrorLocal(error))
     return new Response(JSON.stringify({ error: 'Errore interno' }), {
       headers: { ...headers, 'Content-Type': 'application/json' },
       status: 400,

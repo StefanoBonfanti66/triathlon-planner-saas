@@ -67,7 +67,10 @@ export function shouldRetryError(workout, maxRetry) {
 }
 
 /**
- * Auto-approva draft validi: status draft, sent_at nullo, ai_prompt_used contiene 'numerical=ok'.
+ * Auto-approva draft validi: status draft, sent_at nullo, ai_prompt_used contiene
+ * 'numerical=ok', e (se presente) generated_by non indica già un rendering AI
+ * completato. Il gate evita doppie approvazioni e approvazioni di contenuti
+ * non validati numericamente.
  */
 export function shouldAutoApprove(workout, autoApprove) {
   if (!autoApprove) return false;
@@ -75,7 +78,9 @@ export function shouldAutoApprove(workout, autoApprove) {
     workout.status === 'draft' &&
     workout.sent_at === null &&
     typeof workout.ai_prompt_used === 'string' &&
-    workout.ai_prompt_used.includes('numerical=ok')
+    workout.ai_prompt_used.includes('numerical=ok') &&
+    // Se generated_by è già 'ai', il contenuto è stato validato: non ri-approvare.
+    (workout.generated_by === undefined || workout.generated_by === 'rules' || workout.generated_by === null)
   );
 }
 
@@ -108,12 +113,12 @@ export function isClaimable(workout) {
 }
 
 /**
- * Recupero sending stantio: vero se status 'sending' e last_attempt_at più vecchio
- * di cutoffMinutes minuti.
+ * Recupero sending stantio: vero se status 'sending' e (last_attempt_at null
+ * oppure più vecchio di cutoffMinutes minuti).
  */
 export function isStaleSending(workout, cutoffMinutes = 30) {
   if (workout.status !== 'sending') return false;
-  if (!workout.last_attempt_at) return false;
+  if (!workout.last_attempt_at) return true; // mai tentato: considerato stantio
   const cutoff = new Date(Date.now() - cutoffMinutes * 60000);
   return new Date(workout.last_attempt_at) < cutoff;
 }

@@ -8,6 +8,7 @@ on:
     # La seconda run è no-op: claim atomico su 'sending' impedisce duplicati.
     - cron: '0 14 * * 0'
     - cron: '0 15 * * 0'
+  pull_request: # CI: esegue test su ogni PR verso main
   workflow_dispatch: # Permette invio manuale per test (es. W52 con conferma Stefano)
 
 concurrency:
@@ -58,8 +59,12 @@ jobs:
             shouldSkipSent,
             shouldRetryError,
             shouldAutoApprove,
+            isClaimable,
+            isStaleSending,
+            isPartialSend,
             sanitizeError,
             sanitizeChatId,
+            sanitizeBody,
           } = require('./lib/mtt-weekly-send.js');
 
           const supabase = createClient(
@@ -71,20 +76,26 @@ jobs:
           const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
           const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
           const MAX_RETRY = 3;
-          const BACKOFF_MS = 5000;
+          const BASE_BACKOFF_MS = 2000;
           const STALE_SENDING_MINUTES = 30;
+
+          if (!TELEGRAM_CHAT_ID) {
+            console.error('TELEGRAM_CHAT_ID non configurato come secret del repository.');
+            process.exit(1);
+          }
 
           async function sleep(ms) {
             return new Promise((resolve) => setTimeout(resolve, ms));
           }
 
+          // Backoff esponenziale: 2s, 4s, 8s (cappato a 30s)
+          function backoffMs(attempt) {
+            return Math.min(BASE_BACKOFF_MS * 2 ** attempt, 30000);
+          }
+
           async function sendTelegram(text) {
             if (!TELEGRAM_BOT_TOKEN) {
               console.log('TELEGRAM_BOT_TOKEN non configurato, salto notifica.');
-              return;
-            }
-            if (!TELEGRAM_CHAT_ID) {
-              console.log('TELEGRAM_CHAT_ID non configurato, salto notifica.');
               return;
             }
             try {
@@ -107,23 +118,23 @@ jobs:
             }
           }
 
-          async function safeUpdate(workoutId, patch) {
-            // retry_count / last_error / last_attempt_at sono aggiunti dalla
-            // migrazione L3. Se la colonna non esiste ancora, l'update fallisce
-            // silenziosamente e il flusso continua (compatibilità pre-L3).
+          // Update condizionato: aggiorna solo se lo status corrente è quello atteso.
+          // Restituisce { ok, rows } dove rows = numero di righe effettivamente modificate.
+          async function conditionalUpdate(workoutId, patch, expectedStatuses) {
             try {
-              const { data, error } = await supabase
+              const { data, error, count } = await supabase
                 .from('team_workouts')
                 .update(patch)
                 .eq('id', workoutId)
+                .in('status', expectedStatuses)
                 .select();
               if (error) {
-                console.log(`Update non applicabile per ${workoutId}: ${sanitizeError(error)}`);
+                console.log(`Update condizionato fallito per ${workoutId}: ${sanitizeError(error)}`);
                 return { ok: false, rows: 0 };
               }
               return { ok: true, rows: (data && data.length) || 0 };
             } catch (e) {
-              console.log(`Update non applicabile per ${workoutId}: ${sanitizeError(e)}`);
+              console.log(`Update condizionato fallito per ${workoutId}: ${sanitizeError(e)}`);
               return { ok: false, rows: 0 };
             }
           }
@@ -170,7 +181,7 @@ jobs:
               .eq('team_id', 'mtt')
               .eq('year', targetYear)
               .eq('week_number', weekNumber)
-              .in('status', ['approved', 'draft', 'error', 'sending']);
+              .in('status', ['approved', 'draft', 'error', 'sending', 'scheduled']);
 
             if (error) {
               console.error('Error:', sanitizeError(error));
@@ -182,23 +193,30 @@ jobs:
               return;
             }
 
-            // ---------- 0. Recupero sending stantio (timeout 30 min) ----------
+            // ---------- 0. Recupero sending stantio (timeout 30 min, anche last_attempt_at null) ----------
             const staleCutoff = new Date(now.getTime() - STALE_SENDING_MINUTES * 60000).toISOString();
             const staleSending = workouts.filter(
-              (w) => w.status === 'sending' && w.last_attempt_at && w.last_attempt_at < staleCutoff
+              (w) => w.status === 'sending' && (!w.last_attempt_at || w.last_attempt_at < staleCutoff)
             );
             for (const sw of staleSending) {
-              console.log(`Sending stantio ${sw.id} (ultimo tentativo ${sw.last_attempt_at}), ripristino a draft.`);
-              await safeUpdate(sw.id, { status: 'draft', last_error: null });
+              console.log(`Sending stantio ${sw.id} (ultimo tentativo ${sw.last_attempt_at ?? 'mai'}), ripristino a draft.`);
+              const res = await conditionalUpdate(sw.id, { status: 'draft', last_error: null }, ['sending']);
+              if (!res.ok || res.rows === 0) {
+                console.log(`Recupero sending stantio fallito per ${sw.id}, forse già modificato da un'altra run.`);
+              }
             }
 
-            // ---------- 1. Retry record in 'error' (max3, stesso run, backoff) ----------
+            // ---------- 1. Retry record in 'error' (max3, stesso run, backoff esponenziale) ----------
             const errorWorkouts = workouts.filter((w) => shouldRetryError(w, MAX_RETRY));
             for (const ew of errorWorkouts) {
               const nextRetry = (ew.retry_count ?? 0) + 1;
               console.log(`Retry workout in error ${ew.id} (tentativo ${nextRetry}/${MAX_RETRY})`);
-              await safeUpdate(ew.id, { status: 'draft', retry_count: nextRetry, last_attempt_at: now.toISOString() });
-              await sleep(BACKOFF_MS);
+              const res = await conditionalUpdate(ew.id, { status: 'draft', retry_count: nextRetry, last_attempt_at: now.toISOString() }, ['error']);
+              if (!res.ok || res.rows === 0) {
+                console.log(`Retry fallito per ${ew.id}, forse già modificato da un'altra run.`);
+                continue;
+              }
+              await sleep(backoffMs(nextRetry));
             }
 
             // Ricarica dopo i reset (i record in error e sending stantio sono ora draft)
@@ -222,8 +240,8 @@ jobs:
                 shouldAutoApprove(w, true)
               );
               for (const candidate of candidates) {
-                const res = await safeUpdate(candidate.id, { status: 'approved' });
-                if (!res.ok) {
+                const res = await conditionalUpdate(candidate.id, { status: 'approved' }, ['draft']);
+                if (!res.ok || res.rows === 0) {
                   console.error(`Auto-approve fallito per ${candidate.id}`);
                   process.exitCode = 1;
                   continue;
@@ -251,10 +269,10 @@ jobs:
 
             // Claim atomico: passa da 'approved'/'scheduled' a 'sending' solo se lo status è ancora valido.
             // Condizione sull'update per evitare race condition tra due run (es. seconda cron DST).
-            const claim = await safeUpdate(workout.id, {
+            const claim = await conditionalUpdate(workout.id, {
               status: 'sending',
               last_attempt_at: now.toISOString(),
-            });
+            }, ['approved', 'scheduled']);
             if (!claim.ok || claim.rows === 0) {
               console.log(`Claim fallito per ${workout.id}, forse già preso da un'altra run. Salto.`);
               return;
@@ -267,35 +285,42 @@ jobs:
             if (sendError) {
               const sanitized = sanitizeError(sendError);
               console.error('Send error:', sanitized);
-              await safeUpdate(workout.id, {
+              const nextRetry = (workout.retry_count ?? 0) + 1;
+              const updateRes = await conditionalUpdate(workout.id, {
                 status: 'error',
-                retry_count: (workout.retry_count ?? 0) + 1,
+                retry_count: nextRetry,
                 last_error: sanitized,
                 last_attempt_at: now.toISOString(),
-              });
+              }, ['sending']);
+              if (!updateRes.ok || updateRes.rows === 0) {
+                console.log(`Aggiornamento errore fallito per ${workout.id}, stato già modificato.`);
+              }
               process.exitCode = 1;
               await sendTelegram(`❌ *Errore invio settimana ${weekNumber}/${targetYear}*\n${workout.content?.title || workout.id}\nErrore: ${sanitized}`);
               return;
             }
 
-            // Successo: la Edge Function imposta 'sent'. Verifica idempotenza su message_ids.
+            // Successo: verifica idempotenza su message_ids.
             const newIds = (data?.message_count ?? 0) > 0;
             const existingIds = workout.telegram_message_ids && workout.telegram_message_ids.length > 0;
             if (!newIds && !existingIds) {
               // Invio parziale o fallito: nessun messaggio consegnato, alert esplicito.
               console.error(`Invio parziale per ${workout.id}: nessun message_id restituito`);
-              await safeUpdate(workout.id, {
+              const updateRes = await conditionalUpdate(workout.id, {
                 status: 'error',
                 retry_count: (workout.retry_count ?? 0) + 1,
                 last_error: 'Nessun message_id restituito dalla Edge Function',
                 last_attempt_at: now.toISOString(),
-              });
+              }, ['sending']);
+              if (!updateRes.ok || updateRes.rows === 0) {
+                console.log(`Aggiornamento errore parziale fallito per ${workout.id}.`);
+              }
               process.exitCode = 1;
               await sendTelegram(`⚠️ *Invio parziale settimana ${weekNumber}/${targetYear}*\n${workout.content?.title || workout.id}\nNessun messaggio Telegram consegnato.`);
               return;
             }
 
-            // Newsletter best-effort
+            // Newsletter best-effort: controlla errori senza invalidare l'invio Telegram
             if (data?.newsletter?.error || data?.newsletter?.failed > 0) {
               const nlErr = data.newsletter.error || `${data.newsletter.failed}/${data.newsletter.total} email fallite`;
               console.error('Newsletter error:', nlErr);

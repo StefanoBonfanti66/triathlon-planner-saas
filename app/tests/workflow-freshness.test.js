@@ -242,6 +242,47 @@ tests.push({
   },
 });
 
+tests.push({
+  name: 'Auto-approve: draft generated_by=ai -> non ri-approva',
+  fn: () => {
+    const w = {
+      id: 'w14',
+      status: 'draft',
+      sent_at: null,
+      generated_by: 'ai',
+      ai_prompt_used: '...numerical=ok',
+    };
+    assert.ok(!shouldAutoApprove(w, true), 'draft già generato da AI non deve essere ri-approvato');
+  },
+});
+
+tests.push({
+  name: 'Auto-approve: draft generated_by=rules + numerical=ok -> approva',
+  fn: () => {
+    const w = {
+      id: 'w15',
+      status: 'draft',
+      sent_at: null,
+      generated_by: 'rules',
+      ai_prompt_used: 'periodization=transition/meso2/recovery=false; llm=openai/gpt-oss-120b; numerical=ok',
+    };
+    assert.ok(shouldAutoApprove(w, true), 'draft rules con numerical=ok deve essere auto-approvato');
+  },
+});
+
+tests.push({
+  name: 'Auto-approve: draft generated_by assente + numerical=ok -> approva',
+  fn: () => {
+    const w = {
+      id: 'w16',
+      status: 'draft',
+      sent_at: null,
+      ai_prompt_used: '...numerical=ok',
+    };
+    assert.ok(shouldAutoApprove(w, true), 'draft senza generated_by con numerical=ok deve essere auto-approvato');
+  },
+});
+
 // --- Sanitizzazione ---
 
 tests.push({
@@ -331,6 +372,13 @@ tests.push({
   fn: () => {
     const vecchio = new Date(Date.now() - 45 * 60000).toISOString(); // 45 min fa
     assert.ok(isStaleSending({ id: 'w', status: 'sending', last_attempt_at: vecchio }, 30));
+  },
+});
+
+tests.push({
+  name: 'Sending stantio: status sending + last_attempt_at null -> vero (mai tentato)',
+  fn: () => {
+    assert.ok(isStaleSending({ id: 'w', status: 'sending', last_attempt_at: null }, 30));
   },
 });
 
