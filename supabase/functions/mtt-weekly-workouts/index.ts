@@ -1101,7 +1101,7 @@ if (import.meta.main) {
         throw sendError
       }
 
-      const { error: updateError } = await supabaseClient
+      const { data: updatedRows, error: updateError } = await supabaseClient
         .from('team_workouts')
         .update({
           status: 'sent',
@@ -1112,8 +1112,13 @@ if (import.meta.main) {
           telegram_message_ids: messageIds
         })
         .eq('id', workout_id)
+        .eq('status', 'sending')
+        .select()
 
       if (updateError) throw updateError
+      if (!updatedRows || updatedRows.length === 0) {
+        throw new Error('Finalizzazione fallita: workout non in stato sending (già elaborato da un\'altra run)')
+      }
 
       // Newsletter best-effort: se fallisce non invalida l'invio Telegram
       let newsletter: Record<string, unknown> | null = null

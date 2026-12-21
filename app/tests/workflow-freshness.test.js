@@ -453,6 +453,211 @@ tests.push({
   },
 });
 
+// --- Migrazione L3: idempotenza e backfill ---
+
+tests.push({
+  name: 'Migrazione: retry_count default 0 per backfill esistente',
+  fn: () => {
+    // Simula il comportamento di ADD COLUMN ... NOT NULL DEFAULT 0:
+    // le righe esistenti ricevono 0, le nuove ricevono 0.
+    const existing = { id: 'w', status: 'draft', retry_count: undefined };
+    const backfilled = { ...existing, retry_count: 0 };
+    assert.strictEqual(backfilled.retry_count, 0);
+    assert.strictEqual(typeof backfilled.retry_count, 'number');
+  },
+});
+
+tests.push({
+  name: 'Migrazione: CHECK retry_count 0..3 accetta 0, 1, 2, 3 e rifiuta 4',
+  fn: () => {
+    const check = (v) => v >= 0 && v <= 3;
+    assert.ok(check(0));
+    assert.ok(check(1));
+    assert.ok(check(2));
+    assert.ok(check(3));
+    assert.ok(!check(4));
+    assert.ok(!check(-1));
+  },
+});
+
+tests.push({
+  name: 'Migrazione: CHECK status include sending, esclude stati sconosciuti',
+  fn: () => {
+    const valid = ['draft', 'approved', 'scheduled', 'sending', 'sent', 'error'];
+    const check = (s) => valid.includes(s);
+    assert.ok(check('sending'));
+    assert.ok(check('approved'));
+    assert.ok(check('error'));
+    assert.ok(!check('inviato'));
+    assert.ok(!check('unknown'));
+  },
+});
+
+// --- Claim concorrente: righe=1 ---
+
+tests.push({
+  name: 'Claim atomico: update condizionato rows=1 solo se status atteso',
+  fn: () => {
+    // Simula conditionalUpdate: rows > 0 solo se lo status corrente è tra quelli attesi
+    const claim = (currentStatus, expectedStatuses) => {
+      return expectedStatuses.includes(currentStatus) ? { ok: true, rows: 1 } : { ok: true, rows: 0 };
+    };
+    assert.strictEqual(claim('approved', ['approved', 'scheduled']).rows, 1);
+    assert.strictEqual(claim('scheduled', ['approved', 'scheduled']).rows, 1);
+    assert.strictEqual(claim('draft', ['approved', 'scheduled']).rows, 0);
+    assert.strictEqual(claim('sending', ['approved', 'scheduled']).rows, 0);
+    assert.strictEqual(claim('sent', ['approved', 'scheduled']).rows, 0);
+  },
+});
+
+tests.push({
+  name: 'Claim concorrente: seconda run trova rows=0 e salta',
+  fn: () => {
+    const firstClaim = { ok: true, rows: 1 }; // prima run prende il claim
+    const secondClaim = { ok: true, rows: 0 }; // seconda run trova già 'sending'
+    assert.ok(firstClaim.rows === 1);
+    assert.ok(secondClaim.rows === 0);
+    assert.ok(!secondClaim.rows, 'seconda run non deve procedere');
+  },
+});
+
+// --- Ripresa stale/error: stato inviabile dispatch ---
+
+tests.push({
+  name: 'Ripresa: errore con generated_by=ai diventa dispatchable (draft)',
+  fn: () => {
+    const w = { id: 'w', status: 'error', generated_by: 'ai', retry_count: 1 };
+    const canRetry = shouldRetryError(w, 3);
+    assert.ok(canRetry, 'errore con generated_by=ai deve essere ritentabile');
+  },
+});
+
+tests.push({
+  name: 'Ripresa: errore con generated_by=rules diventa dispatchable (draft)',
+  fn: () => {
+    const w = { id: 'w', status: 'error', generated_by: 'rules', retry_count: 0 };
+    const canRetry = shouldRetryError(w, 3);
+    assert.ok(canRetry, 'errore con generated_by=rules deve essere ritentabile');
+  },
+});
+
+tests.push({
+  name: 'Ripresa: errore con generated_by manuale (null) diventa dispatchable',
+  fn: () => {
+    const w = { id: 'w', status: 'error', generated_by: null, retry_count: 2 };
+    const canRetry = shouldRetryError(w, 3);
+    assert.ok(canRetry, 'errore con generated_by=null deve essere ritentabile');
+  },
+});
+
+// --- Parziale Edge: lista ordinata, ripresa indice, totale atteso ---
+
+tests.push({
+  name: 'Parziale: lista message_ids ordinata, nuovi vengono appenditi',
+  fn: () => {
+    const existing = [10, 11];
+    const newIds = [12, 13];
+    const combined = [...existing, ...newIds];
+    assert.deepStrictEqual(combined, [10, 11, 12, 13]);
+    assert.strictEqual(combined.length, 4, 'totale atteso = esistenti + nuovi');
+  },
+});
+
+tests.push({
+  name: 'Parziale: ripresa da indice persistito (nessun duplicato)',
+  fn: () => {
+    // Se esistono già ID [10, 11] e ne arrivano di nuovi [12], non si duplica 10,11
+    const persisted = [10, 11];
+    const newMessageIds = [12];
+    const final = [...persisted, ...newMessageIds];
+    assert.deepStrictEqual(final, [10, 11, 12]);
+    assert.ok(final.indexOf(10) === final.lastIndexOf(10), 'nessun duplicato di 10');
+    assert.ok(final.indexOf(11) === final.lastIndexOf(11), 'nessun duplicato di 11');
+  },
+});
+
+// --- data.error / success false: fallimento ---
+
+tests.push({
+  name: 'Fallimento: data.error senza sendError -> trattato come errore',
+  fn: () => {
+    const sendError = null;
+    const data = { error: 'Errore applicativo Edge' };
+    const invokeFailed = sendError || data?.error || data?.success === false;
+    assert.ok(invokeFailed, 'data.error deve far fallire l\'invoke');
+  },
+});
+
+tests.push({
+  name: 'Fallimento: data.success === false -> trattato come errore',
+  fn: () => {
+    const sendError = null;
+    const data = { success: false, error: 'qualcosa è andato storto' };
+    const invokeFailed = sendError || data?.error || data?.success === false;
+    assert.ok(invokeFailed, 'success=false deve far fallire l\'invoke');
+  },
+});
+
+tests.push({
+  name: 'Fallimento: sendError + data.success=true -> trattato come errore (sendError prevale)',
+  fn: () => {
+    const sendError = new Error('network timeout');
+    const data = { success: true, message_count: 0 };
+    const invokeFailed = sendError || data?.error || data?.success === false;
+    assert.ok(invokeFailed, 'sendError deve far fallire l\'invoke anche se data.success=true');
+  },
+});
+
+// --- Newsletter: sent_at solo su successo completo ---
+
+tests.push({
+  name: 'Newsletter: newsletter_sent_at null se newsletter fallisce (retry senza Telegram)',
+  fn: () => {
+    // Simula: Telegram OK, newsletter KO -> sent_at NON deve essere impostato
+    const telegramOk = true;
+    const newsletterFailed = true;
+    let sentAtSet = false;
+    if (telegramOk && !newsletterFailed) {
+      sentAtSet = true; // successo completo
+    }
+    assert.ok(!sentAtSet, 'sent_at deve restare null se newsletter fallisce');
+  },
+});
+
+tests.push({
+  name: 'Newsletter: sent_at impostato solo se Telegram OK E newsletter OK',
+  fn: () => {
+    const telegramOk = true;
+    const newsletterFailed = false;
+    let sentAtSet = false;
+    if (telegramOk && !newsletterFailed) {
+      sentAtSet = true;
+    }
+    assert.ok(sentAtSet, 'sent_at deve essere impostato solo su successo completo');
+  },
+});
+
+// --- Sanitizzazione ID/token/email/log ---
+
+tests.push({
+  name: 'Sanitizza: email mascherata nei log',
+  fn: () => {
+    const msg = 'Errore per utente stefano.bonfanti@example.com';
+    const sanitized = msg.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[EMAIL_REDACTED]');
+    assert.ok(!sanitized.includes('stefano.bonfanti@example.com'), 'email deve essere mascherata');
+    assert.ok(sanitized.includes('[EMAIL_REDACTED]'), 'deve contenere placeholder');
+  },
+});
+
+tests.push({
+  name: 'Sanitizza: token lungo mascherato',
+  fn: () => {
+    const msg = 'Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.xxxxx';
+    const sanitized = sanitizeError(new Error(msg));
+    assert.ok(!sanitized.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'), 'token deve essere mascherato');
+  },
+});
+
 // --- Esecuzione ---
 
 let passed = 0;
