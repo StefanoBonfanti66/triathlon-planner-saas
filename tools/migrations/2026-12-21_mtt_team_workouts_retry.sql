@@ -5,12 +5,13 @@
 -- il workflow opera in modalità compatibilità pre-L3 (retry_count sempre 0,
 -- nessun logging errore persistente).
 --
--- Questa migration è idempotente (ADD COLUMN IF NOT EXISTS) e transazionale
--- per singolo statement DDL in Postgres.
+-- Idempotente: eseguibile più volte in sicurezza.
+-- Transazionale: ogni blocco DO è atomico.
 
 -- UP
 BEGIN;
 
+-- Colonne (idempotenti tramite IF NOT EXISTS)
 ALTER TABLE public.team_workouts
   ADD COLUMN IF NOT EXISTS retry_count INTEGER NOT NULL DEFAULT 0;
 
@@ -20,15 +21,33 @@ ALTER TABLE public.team_workouts
 ALTER TABLE public.team_workouts
   ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMPTZ;
 
--- CHECK: stato valido nel flusso di invio
-ALTER TABLE public.team_workouts
-  ADD CONSTRAINT IF NOT EXISTS team_workouts_status_valid
-  CHECK (status IN ('draft', 'approved', 'scheduled', 'sending', 'sent', 'error'));
+-- CHECK stato valido (inclusa 'sending'), idempotente tramite DO/pg_constraint
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'team_workouts_status_valid'
+      AND conrelid = 'public.team_workouts'::regclass
+  ) THEN
+    ALTER TABLE public.team_workouts
+      ADD CONSTRAINT team_workouts_status_valid
+      CHECK (status IN ('draft', 'approved', 'scheduled', 'sending', 'sent', 'error'));
+  END IF;
+END $$;
 
--- CHECK: retry_count compreso tra 0 e 3 (max retry consentiti)
-ALTER TABLE public.team_workouts
-  ADD CONSTRAINT IF NOT EXISTS team_workouts_retry_count_range
-  CHECK (retry_count >= 0 AND retry_count <= 3);
+-- CHECK retry_count tra 0 e 3, idempotente tramite DO/pg_constraint
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'team_workouts_retry_count_range'
+      AND conrelid = 'public.team_workouts'::regclass
+  ) THEN
+    ALTER TABLE public.team_workouts
+      ADD CONSTRAINT team_workouts_retry_count_range
+      CHECK (retry_count >= 0 AND retry_count <= 3);
+  END IF;
+END $$;
 
 -- Indice per query di retry veloci
 CREATE INDEX IF NOT EXISTS idx_team_workouts_retry
@@ -42,8 +61,15 @@ COMMIT;
 
 -- DOWN (eseguire solo in rollback pianificato, dopo aver rimosso il workflow)
 -- BEGIN;
--- ALTER TABLE public.team_workouts DROP CONSTRAINT IF EXISTS team_workouts_retry_count_range;
--- ALTER TABLE public.team_workouts DROP CONSTRAINT IF EXISTS team_workouts_status_valid;
+-- DO $$
+-- BEGIN
+--   IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'team_workouts_retry_count_range') THEN
+--     ALTER TABLE public.team_workouts DROP CONSTRAINT team_workouts_retry_count_range;
+--   END IF;
+--   IF EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'team_workouts_status_valid') THEN
+--     ALTER TABLE public.team_workouts DROP CONSTRAINT team_workouts_status_valid;
+--   END IF;
+-- END $$;
 -- DROP INDEX IF EXISTS idx_team_workouts_retry;
 -- ALTER TABLE public.team_workouts DROP COLUMN IF EXISTS retry_count;
 -- ALTER TABLE public.team_workouts DROP COLUMN IF EXISTS last_error;

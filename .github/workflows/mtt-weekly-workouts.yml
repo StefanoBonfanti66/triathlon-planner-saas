@@ -8,18 +8,25 @@ on:
     # La seconda run è no-op: claim atomico su 'sending' impedisce duplicati.
     - cron: '0 14 * * 0'
     - cron: '0 15 * * 0'
-  pull_request: # CI: esegue test su ogni PR verso main
+  pull_request: # CI: esegue solo test, NON invia mai allenamenti reali
   workflow_dispatch: # Permette invio manuale per test (es. W52 con conferma Stefano)
 
 concurrency:
-  group: mtt-weekly-workouts-${{ github.event.schedule || 'manual' }}
+  # Gruppo unico per serializzare le run di invio (schedule + manual).
+  # I job test non partecipano a questo gruppo (nessuna scrittura lato DB/Telegram).
+  group: mtt-weekly-workouts-send-${{ github.event_name }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
-  send-workouts:
+  # ---------------------------------------------------------------
+  # Job TEST: esegue SOLO i test unitari. Non invia mai nulla.
+  # Attivato su pull_request (e push su main per CI).
+  # ---------------------------------------------------------------
+  test:
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -36,7 +43,33 @@ jobs:
         working-directory: app
         run: npm ci
 
-      - name: Esegui test unitari invio settimanale
+      - name: Esegui test unitari invio settimanale (no-send)
+        working-directory: app
+        run: node tests/workflow-freshness.test.js
+
+  # ---------------------------------------------------------------
+  # Job SEND: invia effettivamente gli allenamenti approvati.
+  # Attivato SOLO su schedule e workflow_dispatch (mai su pull_request).
+  # ---------------------------------------------------------------
+  send:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install Dependencies
+        working-directory: app
+        run: npm ci
+
+      - name: Esegui test unitari invio settimanale (no-send)
         working-directory: app
         run: node tests/workflow-freshness.test.js
 
