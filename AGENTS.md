@@ -29,7 +29,8 @@
 - **Step B implementato (12/11)**: disciplina `strength`, struttura 3 obbligatorie + 2 forza + facoltative, novembre come "Forza e tecnica" (transition), agenda Telegram per giorno, sezione Forza in newsletter/app, editor admin. Modificati `periodization.ts`, `index.ts`, `newsletter.ts`, `mttWorkouts.ts`, `TeamWorkoutsPage.tsx`, `AdminPage.tsx`; doc `.md/.html/.pdf` aggiornati. Verifiche: `npm run build` OK, `deno check` OK, `deno test` 11/11 OK. **Deployata** su Supabase e **settimana ISO 46 rigenerata** (bozza AI) il 12/11.
 
 ### Da completare
-- **Validare la settimana 46** e fare una prova con `send-newsletter` test prima dell'invio domenicale 15/11/2026. Schema aggiornato il 12/11: Mar corsa gruppo con coach, Mer nuoto tecnica, Gio nuoto gruppo piscina → **deploy + rigenerazione** della bozza ancora da fare.
+- **Fix CORS Edge Function mtt-weekly-workouts v68**: `Access-Control-Allow-Headers` mancante nel codice (linea 72 commentata), blocca la chiamata `action=generate` dal browser. Diff minimo pronto ma non applicato.
+- **Rigenerare settimana 46/2026 con LLM attivo**: record esiste già come `draft` (id `f8ce5310`, `generated_by='rules'` fallback statico, generato 2026-11-12 14:56:35 UTC). Dopo il fix CORS, generare dall'app (AdminPage tab Allenamenti Settimanali MTT, pulsante "Genera Settimana Corrente").
 - **Automazione push MyWhoosh**: nessun workflow chiama l'azione `push` di `mtt-mywhoosh-sync`; oggi il push è manuale (probe/curl). Valutare il wiring in `mtt-weekly-workouts.yml`.
 - **Rampe reali nel converter automatico**: l'Edge Function converte warmup/main/cooldown in `E_Normal` con potenze hardcoded (0.55/0.85/0.7, non verificate sulla prescrizione MTT); il flusso a due rampe numeriche esiste solo nel probe locale.
 - Decisioni MTT: **periodo/gare target**; conferma **struttura 3+2** (i documenti di Luca la confermano già).
@@ -38,7 +39,4 @@
 - Screening **36 atleti MTT senza `user_plan`**; verifica DMARC e warning Resend (link esterni, prime email in spam).
 
 ### Prossimo step
-- Chiedere a Luca conferma su: 17 file senza anno/mese, 6 PDF corsa con titolo interno diverso dal nome, e struttura/settimana tipo di novembre (step B già implementato).
-- Validare la bozza della settimana 46 e fare una prova newsletter prima dell'invio domenicale.
-- Verifica end-to-end MyWhoosh su una settimana nuova (45): durate e step corretti e `mywhoosh_workout_id` valorizzato.
-- Monitorare invio domenicale; valutare il wiring del push MyWhoosh nel workflow domenicale.
+- Fixare `Access-Control-Allow-Headers` sulla Edge Function mtt-weekly-workouts (deploy v68 su Supabase bwzzvdwiimvdwkiytknc, commit 3e4456e) e rigenerare settimana 46/2026 con LLM attivo dalla pagina Admin.

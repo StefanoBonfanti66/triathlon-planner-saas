@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-09",
+  "updated_at": "2026-11-12",
   "state": "active",
   "phase": "delivery",
-  "next_action": "Raccogliere da Luca lo storico allenamenti (luogo/formato), catalogarlo in docs/project/allenamenti-archivio/manifest.csv, chiudere decisioni periodo/gare e struttura 3+2, poi step B (strength)"
+  "next_action": "Fixare Access-Control-Allow-Headers sulla Edge Function mtt-weekly-workouts v68 (deployata su Supabase, commit 3e4456e), poi rigenerare settimana 46/2026 con LLM attivo dalla pagina Admin tab Allenamenti Settimanali MTT"
 }
