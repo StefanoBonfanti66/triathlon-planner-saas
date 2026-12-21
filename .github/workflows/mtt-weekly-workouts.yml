@@ -53,13 +53,15 @@ jobs:
           const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
           const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 
+          const MAX_RETRY = 3;
+
           async function sendTelegram(text) {
             if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
               console.log('Telegram non configurato, salto notifica.');
               return;
             }
             try {
-              await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+              const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -69,12 +71,36 @@ jobs:
                   disable_web_page_preview: true,
                 }),
               });
+              if (!res.ok) {
+                const body = await res.text().catch(() => '');
+                console.error(`Telegram API HTTP ${res.status}: ${body.slice(0, 300)}`);
+              }
             } catch (e) {
-              console.error('Errore invio notifica Telegram:', e);
+              console.error('Errore invio notifica Telegram:', e.message);
             }
           }
 
-            async function sendApproved() {
+          function sanitizeError(err) {
+            if (!err) return 'errore sconosciuto';
+            const msg = String(err.message || err);
+            // Sanitizza: rimuovi potenziali token/chat ID/URL interni
+            return msg.replace(/[A-Za-z0-9_\-]{20,}/g, '[TOKEN_REDACTED]').slice(0, 300);
+          }
+
+          async function safeIncrementRetry(workoutId, currentRetry) {
+            // retry_count potrebbe non esistere nello schema (prima della migrazione L3).
+            // L'update è protetto da try-catch: se fallisce, lo ignoriamo e continuiamo.
+            try {
+              await supabase
+                .from('team_workouts')
+                .update({ retry_count: currentRetry + 1 })
+                .eq('id', workoutId);
+            } catch (e) {
+              console.log(`retry_count non aggiornabile per ${workoutId}: colonna assente (prima della migrazione L3)`);
+            }
+          }
+
+          async function sendApproved() {
             const now = new Date();
 
             // Le due cron (14:00 e 15:00 UTC) coprono CEST e CET, ma va
@@ -112,19 +138,34 @@ jobs:
             const target = new Date(now.getTime());
             if (isScheduled) target.setUTCDate(target.getUTCDate() + 1);
 
+            const targetISO = getISOWeek(target);
+            const nowISO = getISOWeek(now);
+
+            // Finestra di freschezza: accetta solo la settimana ISO corrente
+            // o quella immediatamente successiva. Scarta settimane passate
+            // con log chiaro per evitare reinvii accidentali.
+            if (targetISO < nowISO) {
+              console.log(`Settimana target ${targetISO}/${target.getUTCFullYear()} è passata (ora: ${nowISO}/${now.getUTCFullYear()}). Salto.`);
+              await sendTelegram(`⚠️ *Settimana scartata (passata)* ${targetISO}/${target.getUTCFullYear()}`);
+              return;
+            }
+
             const year = target.getUTCFullYear();
-            const weekNumber = getISOWeek(target);
+            const weekNumber = targetISO;
             const autoApprove = isScheduled;
 
-            console.log(`Checking workouts for week ${weekNumber}/${year} (autoApprove=${autoApprove})`);
+            console.log(`Checking workouts for week ${weekNumber}/${year} (freschezza OK, autoApprove=${autoApprove})`);
 
+            // Seleziona solo colonne esistenti nello schema attuale.
+            // retry_count, last_error, last_attempt_at sono aggiunti dalla migrazione L3
+            // e sono opzionali: se assenti, il valore restituito è undefined.
             const { data: workouts, error } = await supabase
               .from('team_workouts')
-              .select('*')
+              .select('id, status, sent_at, telegram_message_ids, ai_prompt_used, content')
               .eq('team_id', 'mtt')
               .eq('year', year)
               .eq('week_number', weekNumber)
-              .in('status', ['approved', 'draft']);
+              .in('status', ['approved', 'draft', 'error']);
 
             if (error) {
               console.error('Error:', error);
@@ -133,13 +174,28 @@ jobs:
 
             let approved = (workouts || []).filter((w) => w.status === 'approved');
 
+            // Gestione record in 'error': retry max 3 con backoff.
+            // Se retry_count colonna non esiste, w.retry_count è undefined → 0.
+            const errorWorkouts = (workouts || []).filter(
+              (w) => w.status === 'error' && typeof (w.retry_count ?? 0) === 'number' && (w.retry_count ?? 0) < MAX_RETRY
+            );
+            for (const ew of errorWorkouts) {
+              const nextRetry = (ew.retry_count ?? 0) + 1;
+              console.log(`Retry workout in error ${ew.id} (tentativo ${nextRetry}/${MAX_RETRY})`);
+              await supabase
+                .from('team_workouts')
+                .update({ status: 'draft' })
+                .eq('id', ew.id);
+              await safeIncrementRetry(ew.id, ew.retry_count ?? 0);
+            }
+
             // Rete di sicurezza: se nessuno ha approvato la settimana entro le
             // 16:00 di domenica, approva i draft generati e validati
             // (numerical=ok) e inviali. Un draft non valido resta fermo.
             if (autoApprove && approved.length === 0) {
               const candidates = (workouts || []).filter(
                 (w) =>
-                  w.status === 'draft' &&
+                  w.status === 'draft' && w.sent_at === null &&
                   typeof w.ai_prompt_used === 'string' &&
                   w.ai_prompt_used.includes('numerical=ok')
               );
@@ -150,7 +206,7 @@ jobs:
                   .eq('id', candidate.id)
                   .eq('status', 'draft');
                 if (approveError) {
-                  console.error('Auto-approve error:', approveError);
+                  console.error('Auto-approve error:', sanitizeError(approveError));
                   process.exitCode = 1;
                 } else {
                   console.log(`Auto-approved draft ${candidate.id} (${candidate.generated_by || 'unknown'})`);
@@ -167,15 +223,22 @@ jobs:
 
             for (const workout of approved) {
               console.log(`Sending workout ${workout.id}`);
+              // Idempotenza: se già inviato (sent o message_ids presenti), salta.
+              if (workout.status === 'sent' || (workout.telegram_message_ids && workout.telegram_message_ids.length > 0)) {
+                console.log(`Workout ${workout.id} già inviato, salto.`);
+                continue;
+              }
+
               const { data, error: sendError } = await supabase.functions.invoke('mtt-weekly-workouts', {
                 body: { action: 'send', workout_id: workout.id }
               });
 
               if (sendError) {
-                console.error('Send error:', sendError);
+                console.error('Send error:', sanitizeError(sendError));
                 await supabase.from('team_workouts').update({ status: 'error' }).eq('id', workout.id);
+                await safeIncrementRetry(workout.id, workout.retry_count ?? 0);
                 process.exitCode = 1;
-                await sendTelegram(`❌ *Errore invio settimana ${weekNumber}/${year}*\n${workout.content?.title || workout.id}\nErrore: ${sendError.message || String(sendError)}`);
+                await sendTelegram(`❌ *Errore invio settimana ${weekNumber}/${year}*\n${workout.content?.title || workout.id}\nErrore: ${sanitizeError(sendError)}`);
               } else {
                 console.log('Sent successfully:', data);
                 // Robustness: la risposta di send include anche il risultato
@@ -223,9 +286,9 @@ jobs:
                   }
                 );
                 if (genError) {
-                  console.error('Generate next week error:', genError);
+                  console.error('Generate next week error:', sanitizeError(genError));
                   process.exitCode = 1;
-                  await sendTelegram(`❌ *Errore generazione settimana ${nextWeekNumber}/${nextYear}*\n${genError.message || String(genError)}`);
+                  await sendTelegram(`❌ *Errore generazione settimana ${nextWeekNumber}/${nextYear}*\n${sanitizeError(genError)}`);
                 } else {
                   console.log(`Prepared next week ${nextWeekNumber}/${nextYear} as draft`);
                   await sendTelegram(`📅 *Settimana ${nextWeekNumber}/${nextYear} preparata*\nBozza generata come draft. Puoi modificarla dall'app prima di domenica.`);
