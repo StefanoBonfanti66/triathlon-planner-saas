@@ -930,8 +930,8 @@ if (import.meta.main) {
       if (wError) throw wError
       if (!workout) throw new Error('Allenamento non trovato')
       if (workout.status === 'sent') throw new Error('Allenamento gia inviato')
-      if (workout.status !== 'approved' && workout.status !== 'scheduled') {
-        throw new Error('Solo gli allenamenti approvati possono essere inviati')
+      if (!['approved', 'scheduled', 'sending'].includes(workout.status)) {
+        throw new Error('Solo gli allenamenti approvati, schedulati o in invio possono essere inviati')
       }
 
       const { data: team, error: teamError } = await supabaseClient
@@ -951,7 +951,7 @@ if (import.meta.main) {
 
       if (!token) throw new Error('TELEGRAM_BOT_TOKEN non configurato')
 
-      const messageIds: number[] = []
+      const messageIds: number[] = [...(workout.telegram_message_ids ?? [])]
       const content = workout.content
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -1083,7 +1083,11 @@ if (import.meta.main) {
       } catch (sendError) {
         await supabaseClient
           .from('team_workouts')
-          .update({ status: 'error' })
+          .update({
+            status: 'error',
+            last_error: (sendError as any)?.message ?? String(sendError),
+            last_attempt_at: new Date().toISOString(),
+          })
           .eq('id', workout_id)
         throw sendError
       }
@@ -1092,6 +1096,9 @@ if (import.meta.main) {
         .from('team_workouts')
         .update({
           status: 'sent',
+          retry_count: 0,
+          last_error: null,
+          last_attempt_at: new Date().toISOString(),
           sent_at: new Date().toISOString(),
           telegram_message_ids: messageIds
         })

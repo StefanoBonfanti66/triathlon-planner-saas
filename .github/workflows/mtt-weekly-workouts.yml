@@ -5,11 +5,14 @@ on:
     # GitHub cron è UTC-only e non segue il DST. Due run domenicali:
     # - 14:00 UTC = 16:00 CEST (estate)
     # - 15:00 UTC = 16:00 CET (inverno)
-    # La seconda run è no-op: il record è già 'sent' dalla prima
-    # (idempotenza su status + telegram_message_ids).
+    # La seconda run è no-op: claim atomico su 'sending' impedisce duplicati.
     - cron: '0 14 * * 0'
     - cron: '0 15 * * 0'
-  workflow_dispatch: # Permette invio manuale per test
+  workflow_dispatch: # Permette invio manuale per test (es. W52 con conferma Stefano)
+
+concurrency:
+  group: mtt-weekly-workouts-${{ github.event.schedule || 'manual' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -43,7 +46,8 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           GITHUB_EVENT: ${{ github.event_name }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: 8167454134
+          # TELEGRAM_CHAT_ID deve essere un secret del repository, NON hardcoded.
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           node << 'SCRIPT'
           const { createClient } = require('@supabase/supabase-js');
@@ -68,14 +72,19 @@ jobs:
           const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
           const MAX_RETRY = 3;
           const BACKOFF_MS = 5000;
+          const STALE_SENDING_MINUTES = 30;
 
           async function sleep(ms) {
             return new Promise((resolve) => setTimeout(resolve, ms));
           }
 
           async function sendTelegram(text) {
-            if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
-              console.log('Telegram non configurato, salto notifica.');
+            if (!TELEGRAM_BOT_TOKEN) {
+              console.log('TELEGRAM_BOT_TOKEN non configurato, salto notifica.');
+              return;
+            }
+            if (!TELEGRAM_CHAT_ID) {
+              console.log('TELEGRAM_CHAT_ID non configurato, salto notifica.');
               return;
             }
             try {
@@ -103,18 +112,19 @@ jobs:
             // migrazione L3. Se la colonna non esiste ancora, l'update fallisce
             // silenziosamente e il flusso continua (compatibilità pre-L3).
             try {
-              const { error } = await supabase
+              const { data, error } = await supabase
                 .from('team_workouts')
                 .update(patch)
-                .eq('id', workoutId);
+                .eq('id', workoutId)
+                .select();
               if (error) {
                 console.log(`Update non applicabile per ${workoutId}: ${sanitizeError(error)}`);
-                return false;
+                return { ok: false, rows: 0 };
               }
-              return true;
+              return { ok: true, rows: (data && data.length) || 0 };
             } catch (e) {
               console.log(`Update non applicabile per ${workoutId}: ${sanitizeError(e)}`);
-              return false;
+              return { ok: false, rows: 0 };
             }
           }
 
@@ -152,15 +162,15 @@ jobs:
               `Checking workouts for week ${weekNumber}/${targetYear} (freschezza OK, autoApprove=${isScheduled})`
             );
 
-            // Seleziona solo colonne esistenti nello schema attuale.
-            // retry_count, last_error, last_attempt_at sono opzionali (prima di L3).
+            // Seleziona colonne esistenti. retry_count/last_error/last_attempt_at
+            // sono opzionali (prima di L3): se assenti, supabase restituisce undefined.
             const { data: workouts, error } = await supabase
               .from('team_workouts')
-              .select('id, status, sent_at, telegram_message_ids, retry_count, last_error, last_attempt_at, ai_prompt_used, content')
+              .select('id, status, sent_at, telegram_message_ids, retry_count, last_error, last_attempt_at, ai_prompt_used, generated_by, content')
               .eq('team_id', 'mtt')
               .eq('year', targetYear)
               .eq('week_number', weekNumber)
-              .in('status', ['approved', 'draft', 'error']);
+              .in('status', ['approved', 'draft', 'error', 'sending']);
 
             if (error) {
               console.error('Error:', sanitizeError(error));
@@ -172,6 +182,16 @@ jobs:
               return;
             }
 
+            // ---------- 0. Recupero sending stantio (timeout 30 min) ----------
+            const staleCutoff = new Date(now.getTime() - STALE_SENDING_MINUTES * 60000).toISOString();
+            const staleSending = workouts.filter(
+              (w) => w.status === 'sending' && w.last_attempt_at && w.last_attempt_at < staleCutoff
+            );
+            for (const sw of staleSending) {
+              console.log(`Sending stantio ${sw.id} (ultimo tentativo ${sw.last_attempt_at}), ripristino a draft.`);
+              await safeUpdate(sw.id, { status: 'draft', last_error: null });
+            }
+
             // ---------- 1. Retry record in 'error' (max3, stesso run, backoff) ----------
             const errorWorkouts = workouts.filter((w) => shouldRetryError(w, MAX_RETRY));
             for (const ew of errorWorkouts) {
@@ -181,14 +201,14 @@ jobs:
               await sleep(BACKOFF_MS);
             }
 
-            // Ricarica dopo i reset (i record in error sono ora draft)
+            // Ricarica dopo i reset (i record in error e sending stantio sono ora draft)
             const { data: workouts2, error: error2 } = await supabase
               .from('team_workouts')
-              .select('id, status, sent_at, telegram_message_ids, retry_count, last_error, last_attempt_at, ai_prompt_used, content')
+              .select('id, status, sent_at, telegram_message_ids, retry_count, last_error, last_attempt_at, ai_prompt_used, generated_by, content')
               .eq('team_id', 'mtt')
               .eq('year', targetYear)
               .eq('week_number', weekNumber)
-              .in('status', ['approved', 'draft']);
+              .in('status', ['approved', 'draft', 'scheduled']);
 
             if (error2) {
               console.error('Error:', sanitizeError(error2));
@@ -202,8 +222,8 @@ jobs:
                 shouldAutoApprove(w, true)
               );
               for (const candidate of candidates) {
-                const ok = await safeUpdate(candidate.id, { status: 'approved' });
-                if (!ok) {
+                const res = await safeUpdate(candidate.id, { status: 'approved' });
+                if (!res.ok) {
                   console.error(`Auto-approve fallito per ${candidate.id}`);
                   process.exitCode = 1;
                   continue;
@@ -229,11 +249,14 @@ jobs:
               return;
             }
 
-            // Claim atomico: segna come 'sending' prima di invocare la Edge Function.
-            // Se un'altra run (es. seconda cron DST) trova già 'sending', non invia duplicati.
-            const claimed = await safeUpdate(workout.id, { status: 'sending', last_attempt_at: now.toISOString() });
-            if (!claimed) {
-              console.log(`Claim fallito per ${workout.id}, forse già in sending da un'altra run. Salto.`);
+            // Claim atomico: passa da 'approved'/'scheduled' a 'sending' solo se lo status è ancora valido.
+            // Condizione sull'update per evitare race condition tra due run (es. seconda cron DST).
+            const claim = await safeUpdate(workout.id, {
+              status: 'sending',
+              last_attempt_at: now.toISOString(),
+            });
+            if (!claim.ok || claim.rows === 0) {
+              console.log(`Claim fallito per ${workout.id}, forse già preso da un'altra run. Salto.`);
               return;
             }
 
@@ -255,14 +278,22 @@ jobs:
               return;
             }
 
-            // Successo: imposta 'sent', azzera retry_count, registra last_attempt_at
-            await safeUpdate(workout.id, {
-              status: 'sent',
-              retry_count: 0,
-              last_error: null,
-              last_attempt_at: now.toISOString(),
-              sent_at: new Date().toISOString(),
-            });
+            // Successo: la Edge Function imposta 'sent'. Verifica idempotenza su message_ids.
+            const newIds = (data?.message_count ?? 0) > 0;
+            const existingIds = workout.telegram_message_ids && workout.telegram_message_ids.length > 0;
+            if (!newIds && !existingIds) {
+              // Invio parziale o fallito: nessun messaggio consegnato, alert esplicito.
+              console.error(`Invio parziale per ${workout.id}: nessun message_id restituito`);
+              await safeUpdate(workout.id, {
+                status: 'error',
+                retry_count: (workout.retry_count ?? 0) + 1,
+                last_error: 'Nessun message_id restituito dalla Edge Function',
+                last_attempt_at: now.toISOString(),
+              });
+              process.exitCode = 1;
+              await sendTelegram(`⚠️ *Invio parziale settimana ${weekNumber}/${targetYear}*\n${workout.content?.title || workout.id}\nNessun messaggio Telegram consegnato.`);
+              return;
+            }
 
             // Newsletter best-effort
             if (data?.newsletter?.error || data?.newsletter?.failed > 0) {

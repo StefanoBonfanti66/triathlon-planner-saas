@@ -8,6 +8,10 @@ import {
   shouldAutoApprove,
   sanitizeError,
   sanitizeChatId,
+  isClaimable,
+  isStaleSending,
+  isPartialSend,
+  sanitizeBody,
 } from '../lib/mtt-weekly-send.js';
 
 const tests = [];
@@ -280,6 +284,124 @@ tests.push({
   fn: () => {
     assert.strictEqual(sanitizeChatId(null), 'non configurato');
     assert.strictEqual(sanitizeChatId(''), 'non configurato');
+  },
+});
+
+// --- Claim atomico / concurrency ---
+
+tests.push({
+  name: 'Claim atomico: status approved è claimable',
+  fn: () => {
+    assert.ok(isClaimable({ id: 'w', status: 'approved' }));
+  },
+});
+
+tests.push({
+  name: 'Claim atomico: status scheduled è claimable',
+  fn: () => {
+    assert.ok(isClaimable({ id: 'w', status: 'scheduled' }));
+  },
+});
+
+tests.push({
+  name: 'Claim atomico: status draft NON è claimable',
+  fn: () => {
+    assert.ok(!isClaimable({ id: 'w', status: 'draft' }));
+  },
+});
+
+tests.push({
+  name: 'Claim atomico: status sending NON è claimable (concurrency)',
+  fn: () => {
+    assert.ok(!isClaimable({ id: 'w', status: 'sending' }));
+  },
+});
+
+tests.push({
+  name: 'Claim atomico: status error NON è claimable',
+  fn: () => {
+    assert.ok(!isClaimable({ id: 'w', status: 'error' }));
+  },
+});
+
+// --- Recupero sending stantio ---
+
+tests.push({
+  name: 'Sending stantio: status sending + last_attempt_at vecchio -> vero',
+  fn: () => {
+    const vecchio = new Date(Date.now() - 45 * 60000).toISOString(); // 45 min fa
+    assert.ok(isStaleSending({ id: 'w', status: 'sending', last_attempt_at: vecchio }, 30));
+  },
+});
+
+tests.push({
+  name: 'Sending stantio: status sending + last_attempt_at recente -> falso',
+  fn: () => {
+    const recente = new Date(Date.now() - 5 * 60000).toISOString(); // 5 min fa
+    assert.ok(!isStaleSending({ id: 'w', status: 'sending', last_attempt_at: recente }, 30));
+  },
+});
+
+tests.push({
+  name: 'Sending stantio: status non sending -> falso',
+  fn: () => {
+    assert.ok(!isStaleSending({ id: 'w', status: 'approved', last_attempt_at: new Date().toISOString() }, 30));
+  },
+});
+
+// --- Invio parziale ---
+
+tests.push({
+  name: 'Invio parziale: nessun nuovo ID e nessuno esistente -> vero',
+  fn: () => {
+    assert.ok(isPartialSend({ id: 'w', telegram_message_ids: [] }, 0));
+  },
+});
+
+tests.push({
+  name: 'Invio parziale: nuovi ID > 0 -> falso',
+  fn: () => {
+    assert.ok(!isPartialSend({ id: 'w', telegram_message_ids: [] }, 3));
+  },
+});
+
+tests.push({
+  name: 'Invio parziale: ID esistenti anche con 0 nuovi -> falso (non è parziale)',
+  fn: () => {
+    assert.ok(!isPartialSend({ id: 'w', telegram_message_ids: [1, 2] }, 0));
+  },
+});
+
+tests.push({
+  name: 'Invio parziale: telegram_message_ids assente + 0 nuovi -> vero',
+  fn: () => {
+    assert.ok(isPartialSend({ id: 'w' }, 0));
+  },
+});
+
+// --- Sanitizzazione body ---
+
+tests.push({
+  name: 'Sanitizza body: tronca a 300 caratteri',
+  fn: () => {
+    const s = sanitizeBody('x'.repeat(500));
+    assert.ok(s.length <= 300, 'deve essere troncato a 300');
+  },
+});
+
+tests.push({
+  name: 'Sanitizza body: maschera token lunghi',
+  fn: () => {
+    const s = sanitizeBody({ chat_id: 'abcdefghijklmnopqrstuvwxyz123456', text: 'ciao' });
+    assert.ok(!s.includes('abcdefghijklmnopqrstuvwxyz123456'), 'token deve essere mascherato');
+    assert.ok(s.includes('[TOKEN_REDACTED]'), 'deve contenere placeholder');
+  },
+});
+
+tests.push({
+  name: 'Sanitizza body: vuoto -> [vuoto]',
+  fn: () => {
+    assert.strictEqual(sanitizeBody(null), '[vuoto]');
   },
 });
 

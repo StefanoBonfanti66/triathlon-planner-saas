@@ -99,3 +99,40 @@ export function sanitizeChatId(chatId) {
   if (/^-?\d+$/.test(s)) return '…' + s.slice(-4);
   return '[REDACTED]';
 }
+
+/**
+ * Claim atomico: un workout è candidabile al claim solo se in 'approved' o 'scheduled'.
+ */
+export function isClaimable(workout) {
+  return workout.status === 'approved' || workout.status === 'scheduled';
+}
+
+/**
+ * Recupero sending stantio: vero se status 'sending' e last_attempt_at più vecchio
+ * di cutoffMinutes minuti.
+ */
+export function isStaleSending(workout, cutoffMinutes = 30) {
+  if (workout.status !== 'sending') return false;
+  if (!workout.last_attempt_at) return false;
+  const cutoff = new Date(Date.now() - cutoffMinutes * 60000);
+  return new Date(workout.last_attempt_at) < cutoff;
+}
+
+/**
+ * Invio parziale: vero se non ci sono nuovi message_ids e non ce n'erano già.
+ * In questo caso serve un alert esplicito invece di un salto silenzioso.
+ */
+export function isPartialSend(workout, newMessageCount) {
+  const hadExistingIds =
+    workout.telegram_message_ids && Array.isArray(workout.telegram_message_ids) && workout.telegram_message_ids.length > 0;
+  return newMessageCount === 0 && !hadExistingIds;
+}
+
+/**
+ * Sanitizza il body di una richiesta per i log: rimuove token/chat ID lunghi.
+ */
+export function sanitizeBody(body) {
+  if (!body) return '[vuoto]';
+  const s = JSON.stringify(body);
+  return s.replace(/[A-Za-z0-9_\-]{20,}/g, '[TOKEN_REDACTED]').slice(0, 300);
+}
