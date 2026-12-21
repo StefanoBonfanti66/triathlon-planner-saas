@@ -1,90 +1,101 @@
 import assert from 'node:assert';
-
-function getISOWeek(d) {
-  const date = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
-  const dayNum = date.getUTCDay() || 7;
-  date.setUTCDate(date.getUTCDate() + 4 - dayNum);
-  const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
-  return Math.ceil(((date.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
-}
-
-function romeHour(date) {
-  return Number(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Europe/Rome',
-      hour: 'numeric',
-      hour12: false,
-    }).format(date)
-  );
-}
-
-function isFreshnessOk(target, now) {
-  const targetISO = getISOWeek(target);
-  const nowISO = getISOWeek(now);
-  return targetISO >= nowISO;
-}
-
-function shouldSkipSent(workout) {
-  return workout.status === 'sent' || (workout.telegram_message_ids && workout.telegram_message_ids.length > 0);
-}
-
-function shouldRetryError(workout, maxRetry) {
-  maxRetry = maxRetry || 3;
-  return workout.status === 'error' && typeof (workout.retry_count ?? 0) === 'number' && (workout.retry_count ?? 0) < maxRetry;
-}
-
-function shouldAutoApprove(workout, autoApprove) {
-  if (!autoApprove) return false;
-  return (
-    workout.status === 'draft' &&
-    workout.sent_at === null &&
-    typeof workout.ai_prompt_used === 'string' &&
-    workout.ai_prompt_used.includes('numerical=ok')
-  );
-}
+import {
+  getISOWeek,
+  romeHour,
+  isFreshnessOk,
+  shouldSkipSent,
+  shouldRetryError,
+  shouldAutoApprove,
+  sanitizeError,
+  sanitizeChatId,
+} from '../lib/mtt-weekly-send.js';
 
 const tests = [];
+
+// --- DST / guardia oraria ---
 
 tests.push({
   name: 'DST estate: 14:00 UTC -> romeHour 16, passa guardia',
   fn: () => {
-    const d = new Date(Date.UTC(2026, 6, 12, 14, 0, 0));
-    assert.strictEqual(romeHour(d), 16, 'romeHour deve essere 16 in CEST');
+    const d = new Date(Date.UTC(2026, 6, 12, 14, 0, 0)); // 12 lug 2026, CEST
+    assert.strictEqual(romeHour(d), 16);
   },
 });
 
 tests.push({
   name: 'DST inverno: 15:00 UTC -> romeHour 16, passa guardia',
   fn: () => {
-    const d = new Date(Date.UTC(2026, 10, 1, 15, 0, 0));
-    assert.strictEqual(romeHour(d), 16, 'romeHour deve essere 16 in CET');
+    const d = new Date(Date.UTC(2026, 10, 1, 15, 0, 0)); // 1 nov 2026, CET
+    assert.strictEqual(romeHour(d), 16);
   },
 });
 
 tests.push({
-  name: 'Guardia DST: 14:00 UTC in CET -> romeHour 15, esce',
+  name: 'Guardia DST: 14:00 UTC in CET -> romeHour 15 < 16, esce',
   fn: () => {
     const d = new Date(Date.UTC(2026, 10, 1, 14, 0, 0));
-    assert.strictEqual(romeHour(d), 15, 'romeHour deve essere 15');
-    assert.ok(romeHour(d) < 16, 'deve uscire per guardia DST');
+    assert.strictEqual(romeHour(d), 15);
+    assert.ok(romeHour(d) < 16);
+  },
+});
+
+// --- Seconda run DST: no duplicati / no-op ---
+
+tests.push({
+  name: 'Seconda run DST: workout gia sent -> shouldSkipSent true (no duplicati)',
+  fn: () => {
+    const w = { id: 'w1', status: 'sent', sent_at: '2026-11-29T16:00:00Z', telegram_message_ids: [1, 2, 3] };
+    assert.ok(shouldSkipSent(w));
   },
 });
 
 tests.push({
-  name: 'Cambio anno ISO: 1 gen 2026',
+  name: 'Seconda run DST: workout in sending (claim atomico) -> non e ancora sent',
   fn: () => {
-    const d = new Date(Date.UTC(2026, 0, 1));
-    const iso = getISOWeek(d);
-    assert.ok(iso === 53 || iso === 1, 'ISO week di 1 gen 2026 dovrebbe essere 53/2025 o 1/2026, ottenuto ' + iso);
+    const w = { id: 'w2', status: 'sending', sent_at: null, telegram_message_ids: [] };
+    assert.ok(!shouldSkipSent(w), 'workout in sending non deve essere considerato gia inviato');
+  },
+});
+
+// --- Cambio anno ISO: 2027-01-03 (W53/2026) -> 2027-01-04 (W01/2027) ---
+
+tests.push({
+  name: 'ISO anno: 3-gen-2027 appartiene a W53/2026 (non anno calendario 2027)',
+  fn: () => {
+    const d = new Date(Date.UTC(2027, 0, 3)); // domenica 3 gen 2027
+    const { isoYear, isoWeek } = getISOWeek(d);
+    assert.strictEqual(isoYear, 2026, 'isoYear deve essere 2026');
+    assert.strictEqual(isoWeek, 53, 'isoWeek deve essere 53');
   },
 });
 
 tests.push({
-  name: 'Freschezza: target settimana passata -> skip',
+  name: 'ISO anno: 4-gen-2027 appartiene a W01/2027 (confine d\'anno ISO)',
   fn: () => {
-    const now = new Date(Date.UTC(2026, 10, 1, 15, 0, 0));
-    const target = new Date(Date.UTC(2026, 9, 25, 15, 0, 0));
-    assert.ok(!isFreshnessOk(target, now), 'target passato deve fallire freschezza');
+    const d = new Date(Date.UTC(2027, 0, 4)); // lunedi 4 gen 2027
+    const { isoYear, isoWeek } = getISOWeek(d);
+    assert.strictEqual(isoYear, 2027, 'isoYear deve essere 2027');
+    assert.strictEqual(isoWeek, 1, 'isoWeek deve essere 1');
+  },
+});
+
+// --- Freschezza: target corrente/prossima, mai passate ---
+
+tests.push({
+  name: 'Freschezza: target settimana passata (anno uguale) -> skip',
+  fn: () => {
+    const now = new Date(Date.UTC(2026, 10, 1, 15, 0, 0)); // 1 nov 2026
+    const target = new Date(Date.UTC(2026, 9, 25, 15, 0, 0)); // 25 ott 2026
+    assert.ok(!isFreshnessOk(target, now));
+  },
+});
+
+tests.push({
+  name: 'Freschezza: target anno passato (es. 2025 mentre now 2026) -> skip',
+  fn: () => {
+    const now = new Date(Date.UTC(2026, 0, 5, 15, 0, 0)); // 5 gen 2026
+    const target = new Date(Date.UTC(2025, 11, 28, 15, 0, 0)); // 28 dic 2025
+    assert.ok(!isFreshnessOk(target, now));
   },
 });
 
@@ -93,7 +104,7 @@ tests.push({
   fn: () => {
     const now = new Date(Date.UTC(2026, 10, 1, 15, 0, 0));
     const target = new Date(Date.UTC(2026, 10, 1, 15, 0, 0));
-    assert.ok(isFreshnessOk(target, now), 'target corrente deve passare freschezza');
+    assert.ok(isFreshnessOk(target, now));
   },
 });
 
@@ -102,60 +113,94 @@ tests.push({
   fn: () => {
     const now = new Date(Date.UTC(2026, 10, 1, 15, 0, 0));
     const target = new Date(Date.UTC(2026, 10, 8, 15, 0, 0));
-    assert.ok(isFreshnessOk(target, now), 'target successiva deve passare freschezza');
+    assert.ok(isFreshnessOk(target, now));
   },
 });
+
+// --- Caso review: dom 2027-01-03 W53/2026 -> lun 2027-01-04 W01/2027 deve inviare ---
+
+tests.push({
+  name: 'Confine anno ISO: dom 3-gen-2027 (W53/2026) target -> lun 4-gen-2027 (W01/2027) freschezza OK',
+  fn: () => {
+    const now = new Date(Date.UTC(2027, 0, 3, 15, 0, 0)); // dom 3 gen 2027
+    const target = new Date(Date.UTC(2027, 0, 4, 15, 0, 0)); // lun 4 gen 2027
+    // target (4-gen, W01/2027) >= now (3-gen, W53/2026) perche anno ISO 2027 > 2026
+    assert.ok(isFreshnessOk(target, now), 'target W01/2027 deve essere >= now W53/2026');
+  },
+});
+
+// --- Idempotenza ---
 
 tests.push({
   name: 'Idempotenza: status sent -> skip',
   fn: () => {
-    const w = { id: 'w1', status: 'sent', sent_at: '2026-11-29', telegram_message_ids: [1, 2] };
-    assert.ok(shouldSkipSent(w), 'workout sent deve essere saltato');
+    const w = { id: 'w3', status: 'sent', sent_at: '2026-11-29', telegram_message_ids: [1, 2] };
+    assert.ok(shouldSkipSent(w));
   },
 });
 
 tests.push({
   name: 'Idempotenza: draft senza invio -> non skip',
   fn: () => {
-    const w = { id: 'w2', status: 'draft', sent_at: null, telegram_message_ids: [] };
-    assert.ok(!shouldSkipSent(w), 'workout draft non inviato non deve essere saltato');
+    const w = { id: 'w4', status: 'draft', sent_at: null, telegram_message_ids: [] };
+    assert.ok(!shouldSkipSent(w));
   },
 });
 
 tests.push({
+  name: 'Idempotenza: sending (claim atomico) -> non skip (non e ancora inviato)',
+  fn: () => {
+    const w = { id: 'w5', status: 'sending', sent_at: null, telegram_message_ids: [] };
+    assert.ok(!shouldSkipSent(w));
+  },
+});
+
+// --- Retry max3 ---
+
+tests.push({
   name: 'Retry: error retry_count 0 -> retry consentito',
   fn: () => {
-    const w = { id: 'w3', status: 'error', retry_count: 0 };
-    assert.ok(shouldRetryError(w, 3), 'error con retry_count 0 deve essere ritentato');
+    const w = { id: 'w6', status: 'error', retry_count: 0 };
+    assert.ok(shouldRetryError(w, 3));
+  },
+});
+
+tests.push({
+  name: 'Retry: error retry_count 2 -> retry consentito (ultimo tentativo)',
+  fn: () => {
+    const w = { id: 'w7', status: 'error', retry_count: 2 };
+    assert.ok(shouldRetryError(w, 3));
   },
 });
 
 tests.push({
   name: 'Retry: error retry_count 3 -> max raggiunto, non retry',
   fn: () => {
-    const w = { id: 'w4', status: 'error', retry_count: 3 };
-    assert.ok(!shouldRetryError(w, 3), 'error con retry_count 3 non deve essere ritentato');
+    const w = { id: 'w8', status: 'error', retry_count: 3 };
+    assert.ok(!shouldRetryError(w, 3));
   },
 });
 
 tests.push({
-  name: 'Retry: error senza retry_count (prima migrazione) -> retry a 0',
+  name: 'Retry: error senza colonna retry_count (pre-L3) -> retry a 0',
   fn: () => {
-    const w = { id: 'w5', status: 'error' };
-    assert.ok(shouldRetryError(w, 3), 'error senza retry_count deve essere ritentato come tentativo 0');
+    const w = { id: 'w9', status: 'error' };
+    assert.ok(shouldRetryError(w, 3));
   },
 });
 
+// --- Auto-approva draft numerical=ok ---
+
 tests.push({
-  name: 'Auto-approve: draft numerical=ok -> approva',
+  name: 'Auto-approve: draft numerical=ok, sent_at null -> approva',
   fn: () => {
     const w = {
-      id: 'w6',
+      id: 'w10',
       status: 'draft',
       sent_at: null,
       ai_prompt_used: 'periodization=transition/meso2/recovery=false; llm=openai/gpt-oss-120b; numerical=ok',
     };
-    assert.ok(shouldAutoApprove(w, true), 'draft con numerical=ok deve essere auto-approvato');
+    assert.ok(shouldAutoApprove(w, true));
   },
 });
 
@@ -163,27 +208,82 @@ tests.push({
   name: 'Auto-approve: draft senza numerical=ok -> non approva',
   fn: () => {
     const w = {
-      id: 'w7',
+      id: 'w11',
       status: 'draft',
       sent_at: null,
       ai_prompt_used: 'periodization=base/meso1/recovery=true; llm=none (fallback statico)',
     };
-    assert.ok(!shouldAutoApprove(w, true), 'draft senza numerical=ok non deve essere auto-approvato');
+    assert.ok(!shouldAutoApprove(w, true));
   },
 });
 
 tests.push({
-  name: 'Auto-approve: draft con sent_at -> non approva',
+  name: 'Auto-approve: draft con sent_at non null -> non approva',
   fn: () => {
     const w = {
-      id: 'w8',
+      id: 'w12',
       status: 'draft',
       sent_at: '2026-11-29T16:00:00Z',
       ai_prompt_used: '...numerical=ok',
     };
-    assert.ok(!shouldAutoApprove(w, true), 'draft con sent_at non deve essere auto-approvato');
+    assert.ok(!shouldAutoApprove(w, true));
   },
 });
+
+tests.push({
+  name: 'Auto-approve: autoApprove=false -> mai approva',
+  fn: () => {
+    const w = { id: 'w13', status: 'draft', sent_at: null, ai_prompt_used: '...numerical=ok' };
+    assert.ok(!shouldAutoApprove(w, false));
+  },
+});
+
+// --- Sanitizzazione ---
+
+tests.push({
+  name: 'Sanitizza errore: tronca a 300 caratteri',
+  fn: () => {
+    const long = 'x'.repeat(500);
+    const err = new Error(long);
+    const s = sanitizeError(err);
+    assert.ok(s.length <= 300, 'deve essere troncato a 300');
+  },
+});
+
+tests.push({
+  name: 'Sanitizza errore: maschera token lunghi',
+  fn: () => {
+    const err = new Error('Errore con token abcdefghijklmnopqrstuvwxyz123456 interno');
+    const s = sanitizeError(err);
+    assert.ok(!s.includes('abcdefghijklmnopqrstuvwxyz123456'), 'token deve essere mascherato');
+    assert.ok(s.includes('[TOKEN_REDACTED]'), 'deve contenere placeholder');
+  },
+});
+
+tests.push({
+  name: 'Sanitizza chat ID numerico: mostra solo ultimi 4',
+  fn: () => {
+    assert.strictEqual(sanitizeChatId('-5117971075'), '…1075');
+    assert.strictEqual(sanitizeChatId('8167454134'), '…4134');
+  },
+});
+
+tests.push({
+  name: 'Sanitizza chat ID non numerico: mascherato',
+  fn: () => {
+    assert.strictEqual(sanitizeChatId('abc-def-ghi'), '[REDACTED]');
+  },
+});
+
+tests.push({
+  name: 'Sanitizza chat ID vuoto: non configurato',
+  fn: () => {
+    assert.strictEqual(sanitizeChatId(null), 'non configurato');
+    assert.strictEqual(sanitizeChatId(''), 'non configurato');
+  },
+});
+
+// --- Esecuzione ---
 
 let passed = 0;
 let failed = 0;

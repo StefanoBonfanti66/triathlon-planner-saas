@@ -5,8 +5,8 @@ on:
     # GitHub cron è UTC-only e non segue il DST. Due run domenicali:
     # - 14:00 UTC = 16:00 CEST (estate)
     # - 15:00 UTC = 16:00 CET (inverno)
-    # La run "sbagliata" è un no-op: il record è già stato inviato dall'altra
-    # (status='sent') e la query cerca solo status='approved'.
+    # La seconda run è no-op: il record è già 'sent' dalla prima
+    # (idempotenza su status + telegram_message_ids).
     - cron: '0 14 * * 0'
     - cron: '0 15 * * 0'
   workflow_dispatch: # Permette invio manuale per test
@@ -32,6 +32,10 @@ jobs:
         working-directory: app
         run: npm ci
 
+      - name: Esegui test unitari invio settimanale
+        working-directory: app
+        run: node tests/workflow-freshness.test.js
+
       - name: Send approved MTT workouts
         working-directory: app
         env:
@@ -43,6 +47,16 @@ jobs:
         run: |
           node << 'SCRIPT'
           const { createClient } = require('@supabase/supabase-js');
+          const {
+            getISOWeek,
+            romeHour,
+            isFreshnessOk,
+            shouldSkipSent,
+            shouldRetryError,
+            shouldAutoApprove,
+            sanitizeError,
+            sanitizeChatId,
+          } = require('./lib/mtt-weekly-send.js');
 
           const supabase = createClient(
             process.env.SUPABASE_URL,
@@ -52,8 +66,12 @@ jobs:
 
           const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
           const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-
           const MAX_RETRY = 3;
+          const BACKOFF_MS = 5000;
+
+          async function sleep(ms) {
+            return new Promise((resolve) => setTimeout(resolve, ms));
+          }
 
           async function sendTelegram(text) {
             if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
@@ -80,192 +98,188 @@ jobs:
             }
           }
 
-          function sanitizeError(err) {
-            if (!err) return 'errore sconosciuto';
-            const msg = String(err.message || err);
-            // Sanitizza: rimuovi potenziali token/chat ID/URL interni
-            return msg.replace(/[A-Za-z0-9_\-]{20,}/g, '[TOKEN_REDACTED]').slice(0, 300);
-          }
-
-          async function safeIncrementRetry(workoutId, currentRetry) {
-            // retry_count potrebbe non esistere nello schema (prima della migrazione L3).
-            // L'update è protetto da try-catch: se fallisce, lo ignoriamo e continuiamo.
+          async function safeUpdate(workoutId, patch) {
+            // retry_count / last_error / last_attempt_at sono aggiunti dalla
+            // migrazione L3. Se la colonna non esiste ancora, l'update fallisce
+            // silenziosamente e il flusso continua (compatibilità pre-L3).
             try {
-              await supabase
+              const { error } = await supabase
                 .from('team_workouts')
-                .update({ retry_count: currentRetry + 1 })
+                .update(patch)
                 .eq('id', workoutId);
+              if (error) {
+                console.log(`Update non applicabile per ${workoutId}: ${sanitizeError(error)}`);
+                return false;
+              }
+              return true;
             } catch (e) {
-              console.log(`retry_count non aggiornabile per ${workoutId}: colonna assente (prima della migrazione L3)`);
+              console.log(`Update non applicabile per ${workoutId}: ${sanitizeError(e)}`);
+              return false;
             }
           }
 
           async function sendApproved() {
             const now = new Date();
 
-            // Le due cron (14:00 e 15:00 UTC) coprono CEST e CET, ma va
-            // inviato solo quando in Italia sono almeno le 16:00: la run
-            // fuori stagione esce senza fare nulla.
-            const romeHour = Number(
-              new Intl.DateTimeFormat('en-US', {
-                timeZone: 'Europe/Rome',
-                hour: 'numeric',
-                hour12: false,
-              }).format(now)
-            );
-            // Solo per il cron: il workflow_dispatch manuale può inviare
-            // in qualsiasi momento (serve per i test).
-            if (process.env.GITHUB_EVENT === 'schedule' && romeHour < 16) {
-              console.log(`It's ${romeHour}:00 in Rome — waiting for the 16:00 run`);
+            // Guardia DST: invia solo quando in Italia sono almeno le 16:00.
+            const romeH = romeHour(now);
+            if (process.env.GITHUB_EVENT === 'schedule' && romeH < 16) {
+              console.log(`It's ${romeH}:00 in Rome — waiting for the 16:00 run`);
               return;
-            }
-
-            // Calcolo ISO 8601 della settimana (allineato al frontend e a periodization.ts)
-            function getISOWeek(d) {
-              const date = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
-              const dayNum = date.getUTCDay() || 7;
-              date.setUTCDate(date.getUTCDate() + 4 - dayNum);
-              const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
-              return Math.ceil(((date.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
             }
 
             const isScheduled = process.env.GITHUB_EVENT === 'schedule';
 
-            // La domenica il cron deve inviare la settimana che inizia lunedì
-            // (così gli atleti possono caricarla su Garmin/calendario), non
-            // quella che si sta chiudendo. Il dispatch manuale resta sulla
-            // settimana corrente e non auto-approva.
+            // Calcolo ISO 8601 della settimana (allineato al frontend e a periodization.ts)
+            // Anno ISO e settimana sono vincolati: mai anno calendario.
             const target = new Date(now.getTime());
             if (isScheduled) target.setUTCDate(target.getUTCDate() + 1);
 
-            const targetISO = getISOWeek(target);
-            const nowISO = getISOWeek(now);
+            const { isoYear: targetYear, isoWeek: weekNumber } = getISOWeek(target);
+            const { isoYear: nowYear, isoWeek: nowWeek } = getISOWeek(now);
 
-            // Finestra di freschezza: accetta solo la settimana ISO corrente
-            // o quella immediatamente successiva. Scarta settimane passate
-            // con log chiaro per evitare reinvii accidentali.
-            if (targetISO < nowISO) {
-              console.log(`Settimana target ${targetISO}/${target.getUTCFullYear()} è passata (ora: ${nowISO}/${now.getUTCFullYear()}). Salto.`);
-              await sendTelegram(`⚠️ *Settimana scartata (passata)* ${targetISO}/${target.getUTCFullYear()}`);
+            // Finestra di freschezza: accetta solo target >= now in (anno, settimana) ISO.
+            // Mai settimane passate, nemmeno se l'anno calendario è uguale.
+            if (targetYear < nowYear || (targetYear === nowYear && weekNumber < nowWeek)) {
+              console.log(
+                `Settimana target ${weekNumber}/${targetYear} è passata (ora: ${nowWeek}/${nowYear}). Salto.`
+              );
+              await sendTelegram(`⚠️ *Settimana scartata (passata)* ${weekNumber}/${targetYear}`);
               return;
             }
 
-            const year = target.getUTCFullYear();
-            const weekNumber = targetISO;
-            const autoApprove = isScheduled;
-
-            console.log(`Checking workouts for week ${weekNumber}/${year} (freschezza OK, autoApprove=${autoApprove})`);
+            console.log(
+              `Checking workouts for week ${weekNumber}/${targetYear} (freschezza OK, autoApprove=${isScheduled})`
+            );
 
             // Seleziona solo colonne esistenti nello schema attuale.
-            // retry_count, last_error, last_attempt_at sono aggiunti dalla migrazione L3
-            // e sono opzionali: se assenti, il valore restituito è undefined.
+            // retry_count, last_error, last_attempt_at sono opzionali (prima di L3).
             const { data: workouts, error } = await supabase
               .from('team_workouts')
-              .select('id, status, sent_at, telegram_message_ids, ai_prompt_used, content')
+              .select('id, status, sent_at, telegram_message_ids, retry_count, last_error, last_attempt_at, ai_prompt_used, content')
               .eq('team_id', 'mtt')
-              .eq('year', year)
+              .eq('year', targetYear)
               .eq('week_number', weekNumber)
               .in('status', ['approved', 'draft', 'error']);
 
             if (error) {
-              console.error('Error:', error);
+              console.error('Error:', sanitizeError(error));
               process.exit(1);
             }
 
-            let approved = (workouts || []).filter((w) => w.status === 'approved');
-
-            // Gestione record in 'error': retry max 3 con backoff.
-            // Se retry_count colonna non esiste, w.retry_count è undefined → 0.
-            const errorWorkouts = (workouts || []).filter(
-              (w) => w.status === 'error' && typeof (w.retry_count ?? 0) === 'number' && (w.retry_count ?? 0) < MAX_RETRY
-            );
-            for (const ew of errorWorkouts) {
-              const nextRetry = (ew.retry_count ?? 0) + 1;
-              console.log(`Retry workout in error ${ew.id} (tentativo ${nextRetry}/${MAX_RETRY})`);
-              await supabase
-                .from('team_workouts')
-                .update({ status: 'draft' })
-                .eq('id', ew.id);
-              await safeIncrementRetry(ew.id, ew.retry_count ?? 0);
-            }
-
-            // Rete di sicurezza: se nessuno ha approvato la settimana entro le
-            // 16:00 di domenica, approva i draft generati e validati
-            // (numerical=ok) e inviali. Un draft non valido resta fermo.
-            if (autoApprove && approved.length === 0) {
-              const candidates = (workouts || []).filter(
-                (w) =>
-                  w.status === 'draft' && w.sent_at === null &&
-                  typeof w.ai_prompt_used === 'string' &&
-                  w.ai_prompt_used.includes('numerical=ok')
-              );
-              for (const candidate of candidates) {
-                const { error: approveError } = await supabase
-                  .from('team_workouts')
-                  .update({ status: 'approved' })
-                  .eq('id', candidate.id)
-                  .eq('status', 'draft');
-                if (approveError) {
-                  console.error('Auto-approve error:', sanitizeError(approveError));
-                  process.exitCode = 1;
-                } else {
-                  console.log(`Auto-approved draft ${candidate.id} (${candidate.generated_by || 'unknown'})`);
-                  approved.push({ ...candidate, status: 'approved' });
-                  await sendTelegram(`🔄 *Auto-approvata settimana ${weekNumber}/${year}*\nDraft validato (numerical=ok) approvato automaticamente alle 16:00.`);
-                }
-              }
-            }
-
-            if (approved.length === 0) {
-              console.log('No approved workouts to send');
+            if (!workouts || workouts.length === 0) {
+              console.log(`Nessun record per settimana ${weekNumber}/${targetYear}`);
               return;
             }
 
-            for (const workout of approved) {
-              console.log(`Sending workout ${workout.id}`);
-              // Idempotenza: se già inviato (sent o message_ids presenti), salta.
-              if (workout.status === 'sent' || (workout.telegram_message_ids && workout.telegram_message_ids.length > 0)) {
-                console.log(`Workout ${workout.id} già inviato, salto.`);
-                continue;
-              }
+            // ---------- 1. Retry record in 'error' (max3, stesso run, backoff) ----------
+            const errorWorkouts = workouts.filter((w) => shouldRetryError(w, MAX_RETRY));
+            for (const ew of errorWorkouts) {
+              const nextRetry = (ew.retry_count ?? 0) + 1;
+              console.log(`Retry workout in error ${ew.id} (tentativo ${nextRetry}/${MAX_RETRY})`);
+              await safeUpdate(ew.id, { status: 'draft', retry_count: nextRetry, last_attempt_at: now.toISOString() });
+              await sleep(BACKOFF_MS);
+            }
 
-              const { data, error: sendError } = await supabase.functions.invoke('mtt-weekly-workouts', {
-                body: { action: 'send', workout_id: workout.id }
-              });
+            // Ricarica dopo i reset (i record in error sono ora draft)
+            const { data: workouts2, error: error2 } = await supabase
+              .from('team_workouts')
+              .select('id, status, sent_at, telegram_message_ids, retry_count, last_error, last_attempt_at, ai_prompt_used, content')
+              .eq('team_id', 'mtt')
+              .eq('year', targetYear)
+              .eq('week_number', weekNumber)
+              .in('status', ['approved', 'draft']);
 
-              if (sendError) {
-                console.error('Send error:', sanitizeError(sendError));
-                await supabase.from('team_workouts').update({ status: 'error' }).eq('id', workout.id);
-                await safeIncrementRetry(workout.id, workout.retry_count ?? 0);
-                process.exitCode = 1;
-                await sendTelegram(`❌ *Errore invio settimana ${weekNumber}/${year}*\n${workout.content?.title || workout.id}\nErrore: ${sanitizeError(sendError)}`);
-              } else {
-                console.log('Sent successfully:', data);
-                // Robustness: la risposta di send include anche il risultato
-                // della newsletter (best-effort). Se fallisce, lo segnaliamo
-                // in modo visibile nei log del workflow.
-                if (data?.newsletter?.error || data?.newsletter?.failed > 0) {
-                  console.error(
-                    'Newsletter error:',
-                    data.newsletter.error ||
-                      `${data.newsletter.failed}/${data.newsletter.total} email fallite`
-                  );
+            if (error2) {
+              console.error('Error:', sanitizeError(error2));
+              process.exit(1);
+            }
+
+            // ---------- 2. Auto-approva draft validi (rete di sicurezza domenica 16:00) ----------
+            let approved = workouts2.filter((w) => w.status === 'approved');
+            if (isScheduled && approved.length === 0) {
+              const candidates = workouts2.filter((w) =>
+                shouldAutoApprove(w, true)
+              );
+              for (const candidate of candidates) {
+                const ok = await safeUpdate(candidate.id, { status: 'approved' });
+                if (!ok) {
+                  console.error(`Auto-approve fallito per ${candidate.id}`);
                   process.exitCode = 1;
-                  await sendTelegram(`⚠️ *Newsletter fallita per settimana ${weekNumber}/${year}*\n${workout.content?.title || workout.id}\n${data.newsletter.error || data.newsletter.failed + '/' + data.newsletter.total + ' email fallite'}`);
-                } else {
-                  await sendTelegram(`✅ *Settimana ${weekNumber}/${year} inviata*\n${workout.content?.title}\nTelegram + newsletter consegnati.`);
+                  continue;
                 }
+                console.log(`Auto-approved draft ${candidate.id} (${candidate.generated_by || 'unknown'})`);
+                approved.push({ ...candidate, status: 'approved' });
+                await sendTelegram(`🔄 *Auto-approvata settimana ${weekNumber}/${targetYear}*\nDraft validato (numerical=ok) approvato automaticamente alle 16:00.`);
               }
             }
 
-            // Prepara la settimana successiva come draft (solo run programmata)
-            // così gli admin possono modificarla durante la settimana prima di domenica.
-            if (isScheduled && approved.length > 0) {
+            // ---------- 3. Un solo candidato per settimana, claim atomico ----------
+            if (approved.length === 0) {
+              console.log('Nessun workout approvato da inviare');
+              return;
+            }
+
+            // Prende il primo candidato approvato (un solo invio per settimana)
+            const workout = approved[0];
+
+            // Idempotenza: se già inviato, salta silenziosamente
+            if (shouldSkipSent(workout)) {
+              console.log(`Workout ${workout.id} già inviato, salto.`);
+              return;
+            }
+
+            // Claim atomico: segna come 'sending' prima di invocare la Edge Function.
+            // Se un'altra run (es. seconda cron DST) trova già 'sending', non invia duplicati.
+            const claimed = await safeUpdate(workout.id, { status: 'sending', last_attempt_at: now.toISOString() });
+            if (!claimed) {
+              console.log(`Claim fallito per ${workout.id}, forse già in sending da un'altra run. Salto.`);
+              return;
+            }
+
+            const { data, error: sendError } = await supabase.functions.invoke('mtt-weekly-workouts', {
+              body: { action: 'send', workout_id: workout.id }
+            });
+
+            if (sendError) {
+              const sanitized = sanitizeError(sendError);
+              console.error('Send error:', sanitized);
+              await safeUpdate(workout.id, {
+                status: 'error',
+                retry_count: (workout.retry_count ?? 0) + 1,
+                last_error: sanitized,
+                last_attempt_at: now.toISOString(),
+              });
+              process.exitCode = 1;
+              await sendTelegram(`❌ *Errore invio settimana ${weekNumber}/${targetYear}*\n${workout.content?.title || workout.id}\nErrore: ${sanitized}`);
+              return;
+            }
+
+            // Successo: imposta 'sent', azzera retry_count, registra last_attempt_at
+            await safeUpdate(workout.id, {
+              status: 'sent',
+              retry_count: 0,
+              last_error: null,
+              last_attempt_at: now.toISOString(),
+              sent_at: new Date().toISOString(),
+            });
+
+            // Newsletter best-effort
+            if (data?.newsletter?.error || data?.newsletter?.failed > 0) {
+              const nlErr = data.newsletter.error || `${data.newsletter.failed}/${data.newsletter.total} email fallite`;
+              console.error('Newsletter error:', nlErr);
+              process.exitCode = 1;
+              await sendTelegram(`⚠️ *Newsletter fallita per settimana ${weekNumber}/${targetYear}*\n${workout.content?.title || workout.id}\n${nlErr}`);
+            } else {
+              await sendTelegram(`✅ *Settimana ${weekNumber}/${targetYear} inviata*\n${workout.content?.title}\nTelegram + newsletter consegnati.`);
+            }
+
+            // ---------- 4. Prepara settimana successiva come draft (solo run programmata) ----------
+            if (isScheduled) {
               const nextMonday = new Date(target.getTime());
               const targetDay = target.getUTCDay() || 7; // 1=Lun … 7=Dom
               nextMonday.setUTCDate(target.getUTCDate() - (targetDay - 1) + 7);
-              const nextYear = nextMonday.getUTCFullYear();
-              const nextWeekNumber = getISOWeek(nextMonday);
+              const { isoYear: nextYear, isoWeek: nextWeekNumber } = getISOWeek(nextMonday);
 
               const { data: existingNext } = await supabase
                 .from('team_workouts')
