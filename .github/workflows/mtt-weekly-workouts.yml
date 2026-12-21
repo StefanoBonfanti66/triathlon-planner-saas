@@ -6,7 +6,7 @@ name: MTT Weekly Workouts - Send Sunday 16:00
 #    (precheck diagnostica + backfill retry_count=0 + CHECK vincoli)
 # 2. Verificare L3 applicata: colonne retry_count/last_error/last_attempt_at presenti
 # 3. Deploy Edge Function mtt-weekly-workouts (accetta 'sending', non sovrascrive message_ids)
-# 4. Smoke test: workflow_dispatch su settimana test, verifica invio Telegram + status='sent'
+# 4. Smoke test: workflow_dispatch su settimana test + chat test, verifica invio Telegram + status='sent'
 # 5. Merge questo branch su main (solo dopo L3 + Edge deploy + smoke test OK)
 # 6. Rollback: se problemi, revert branch + DROP colonne/vincoli L3 (blocco DOWN in migration)
 # 7. W52: inviare SOLO con workflow_dispatch manuale, dopo conferma esplicita di Stefano
@@ -59,6 +59,10 @@ jobs:
         working-directory: app
         run: node tests/workflow-freshness.test.js
 
+      - name: Esegui test integrazione invio settimanale (no-send)
+        working-directory: app
+        run: node tests/workflow-integration.test.js
+
   # ---------------------------------------------------------------
   # Job SEND: invia effettivamente gli allenamenti approvati.
   # Attivato SOLO su schedule e workflow_dispatch (mai su pull_request, mai su push).
@@ -84,6 +88,10 @@ jobs:
       - name: Esegui test unitari invio settimanale (no-send)
         working-directory: app
         run: node tests/workflow-freshness.test.js
+
+      - name: Esegui test integrazione invio settimanale (no-send)
+        working-directory: app
+        run: node tests/workflow-integration.test.js
 
       - name: Send approved MTT workouts
         working-directory: app
@@ -372,14 +380,14 @@ jobs:
               return;
             }
 
-            // Newsletter best-effort: controlla errori senza invalidare l'invio Telegram
-            if (data?.newsletter?.error || data?.newsletter?.failed > 0) {
-              const nlErr = data.newsletter.error || `${data.newsletter.failed}/${data.newsletter.total} email fallite`;
-              console.error('Newsletter error:', nlErr);
-              process.exitCode = 1;
-              await sendTelegram(`⚠️ *Newsletter fallita per settimana ${weekNumber}/${targetYear}*\n${workout.content?.title || workout.id}\n${nlErr}`);
+            // Newsletter: errore separato, retry dedicato (non invalida Telegram già consegnato)
+            if (data?.newsletter_error) {
+              const nlErr = data.newsletter_error
+              console.error('Newsletter error:', nlErr)
+              process.exitCode = 1
+              await sendTelegram(`⚠️ *Newsletter da riprovare settimana ${weekNumber}/${targetYear}*\n${workout.content?.title || workout.id}\n${nlErr}`)
             } else {
-              await sendTelegram(`✅ *Settimana ${weekNumber}/${targetYear} inviata*\n${workout.content?.title}\nTelegram + newsletter consegnati.`);
+              await sendTelegram(`✅ *Settimana ${weekNumber}/${targetYear} inviata*\n${workout.content?.title}\nTelegram + newsletter consegnati.`)
             }
 
             // ---------- 4. Prepara settimana successiva come draft (solo run programmata) ----------

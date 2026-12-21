@@ -1101,14 +1101,14 @@ if (import.meta.main) {
         throw sendError
       }
 
+      // Finalizzazione Telegram: status='sending' (in attesa newsletter), nessun sent_at ancora
       const { data: updatedRows, error: updateError } = await supabaseClient
         .from('team_workouts')
         .update({
-          status: 'sent',
+          status: 'sending',
           retry_count: 0,
           last_error: null,
           last_attempt_at: new Date().toISOString(),
-          sent_at: new Date().toISOString(),
           telegram_message_ids: messageIds
         })
         .eq('id', workout_id)
@@ -1120,18 +1120,34 @@ if (import.meta.main) {
         throw new Error('Finalizzazione fallita: workout non in stato sending (già elaborato da un\'altra run)')
       }
 
-      // Newsletter best-effort: se fallisce non invalida l'invio Telegram
-      let newsletter: Record<string, unknown> | null = null
+      // Newsletter: se fallisce, non impostare sent_at e restituire errore per retry separato
+      let newsletterError: string | null = null
       if (workout.content?.newsletter && !workout.newsletter_sent_at) {
         try {
-          newsletter = await dispatchNewsletter(supabaseClient, workout, null)
+          await dispatchNewsletter(supabaseClient, workout, null)
         } catch (e) {
           console.error(e)
-          newsletter = { error: 'Errore invio newsletter' }
+          newsletterError = 'Errore invio newsletter'
         }
       }
 
-      return new Response(JSON.stringify({ success: true, message_count: messageIds.length, newsletter }), {
+      // Se newsletter OK (o non prevista), conferma invio completo con sent_at
+      if (!newsletterError) {
+        await supabaseClient
+          .from('team_workouts')
+          .update({
+            status: 'sent',
+            sent_at: new Date().toISOString(),
+          })
+          .eq('id', workout_id)
+          .eq('status', 'sending')
+      }
+
+      return new Response(JSON.stringify({ 
+        success: true, 
+        message_count: messageIds.length, 
+        newsletter_error: newsletterError 
+      }), {
         headers: { ...headers, 'Content-Type': 'application/json' },
       })
     }
@@ -1149,7 +1165,7 @@ if (import.meta.main) {
         .single()
       if (findError || !workout) throw new Error('Allenamento non trovato')
 
-      if (!['approved', 'sent'].includes(workout.status)) {
+      if (!['approved', 'sent', 'sending'].includes(workout.status)) {
         throw new Error('Approvare la settimana prima di inviare la newsletter')
       }
       if (!workout.content?.newsletter) {
@@ -1160,6 +1176,14 @@ if (import.meta.main) {
       }
 
       const result = await dispatchNewsletter(supabaseClient, workout, testEmail)
+      await supabaseClient
+        .from('team_workouts')
+        .update({
+          status: 'sent',
+          sent_at: new Date().toISOString(),
+          newsletter_sent_at: new Date().toISOString(),
+        })
+        .eq('id', workout_id)
       return new Response(JSON.stringify({ success: true, ...result }), {
         headers: { ...headers, 'Content-Type': 'application/json' },
       })
