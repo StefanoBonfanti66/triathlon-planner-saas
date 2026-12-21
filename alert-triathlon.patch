@@ -1,0 +1,151 @@
+diff --git a/app/src/components/Header.tsx b/app/src/components/Header.tsx
+index e4ac1f9..fa3f4b2 100644
+--- a/app/src/components/Header.tsx
++++ b/app/src/components/Header.tsx
+@@ -1,7 +1,7 @@
+ import React, { memo } from 'react';
+ import { NavLink } from 'react-router-dom';
+ import { supabase } from '../supabaseClient';
+-import { LogOut, Shield, Users, LayoutDashboard, Heart, BookOpen, Activity, Calendar } from 'lucide-react';
++import { LogOut, Shield, Users, LayoutDashboard, Heart, BookOpen, Activity } from 'lucide-react';
+ 
+ const ADMIN_EMAIL = "bonfantistefano4@gmail.com";
+ 
+diff --git a/app/src/fitri.ts b/app/src/fitri.ts
+index de8950f..3ca0092 100644
+--- a/app/src/fitri.ts
++++ b/app/src/fitri.ts
+@@ -93,7 +93,7 @@ export function normalize(s: string): string {
+     .toLowerCase()
+     .normalize('NFD')
+     .replace(/[\u0300-\u036f]/g, '')
+-    .replace(/['']/g, '')
++    .replace(/['\u2019]/g, '')
+     .trim();
+ }
+ 
+diff --git a/app/src/pages/TeamCalendarPage.tsx b/app/src/pages/TeamCalendarPage.tsx
+index e84591e..1d9f5ac 100644
+--- a/app/src/pages/TeamCalendarPage.tsx
++++ b/app/src/pages/TeamCalendarPage.tsx
+@@ -8,7 +8,7 @@ import { User, Calendar, Users, Plus, Check, ExternalLink } from 'lucide-react';
+ import { Link } from 'react-router-dom';
+ import racesData from "../races_full.json";
+ import FitriResultBadge from '../FitriResultBadge';
+-import { fetchFitriResults, indexResultsByDate, findFitriResult, parseFitriId, plannerDateToKey, todayKey, FitriResultsByDate } from '../fitri';
++import { fetchFitriResults, findFitriResult, parseFitriId, plannerDateToKey, todayKey, FitriResultsByDate } from '../fitri';
+ 
+ interface TeamParticipant {
+   name: string;
+diff --git a/app/src/pages/TeamWorkoutsPage.tsx b/app/src/pages/TeamWorkoutsPage.tsx
+index 295dbc5..13ab0a7 100644
+--- a/app/src/pages/TeamWorkoutsPage.tsx
++++ b/app/src/pages/TeamWorkoutsPage.tsx
+@@ -1,6 +1,5 @@
+ import React, { useState, useEffect } from 'react';
+ import { useNavigate } from 'react-router-dom';
+-import { supabase } from '../supabaseClient';
+ import { getTeamWorkouts, TeamWorkout, WeeklyWorkoutContent, WorkoutBlock } from '../lib/mttWorkouts';
+ import { Calendar, Waves, Bike, Activity, Dumbbell, ChevronDown, ChevronUp, Image as ImageIcon } from 'lucide-react';
+ 
+diff --git a/supabase/functions/mtt-mywhoosh-sync/index.ts b/supabase/functions/mtt-mywhoosh-sync/index.ts
+index f601362..a419189 100644
+--- a/supabase/functions/mtt-mywhoosh-sync/index.ts
++++ b/supabase/functions/mtt-mywhoosh-sync/index.ts
+@@ -4,7 +4,6 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+ const MTT_ADMIN_EMAILS = ['sbonfanti@hotmail.com', 'bonfantistefano4@gmail.com']
+ const MTT_TEAM_ID = 'mtt'
+ 
+-const MYWHOOSH_LOGIN_URL = 'https://services.mywhoosh.com/http-service/api/login'
+ const MYWHOOSH_UPLOAD_URL = 'https://coaching.mywhoosh.com/api/v2/client/custom-workout-upload'
+ const MYWHOOSH_DOWNLOAD_URL = 'https://services.mywhoosh.com/http-service/v1/mobile/workout/download'
+ 
+@@ -407,7 +406,7 @@ serve(async (req) => {
+ 
+     await requireMttAdmin(supabaseClient, req)
+ 
+-    const { action, year, week_number, workout_id, dry_run } = await req.json()
++    const { action, year, week_number, dry_run } = await req.json()
+ 
+     if (action === 'login') {
+       const loginResult = await mywhooshLogin()
+@@ -708,7 +707,8 @@ serve(async (req) => {
+ 
+     throw new Error('Azione non supportata')
+   } catch (error: any) {
+-    return new Response(JSON.stringify({ error: error.message }), {
++    console.error(error)
++    return new Response(JSON.stringify({ error: 'Errore interno' }), {
+       headers: { ...headers, 'Content-Type': 'application/json' },
+       status: 400,
+     })
+diff --git a/supabase/functions/mtt-weekly-workouts/index.ts b/supabase/functions/mtt-weekly-workouts/index.ts
+index 512603d..8da7875 100644
+--- a/supabase/functions/mtt-weekly-workouts/index.ts
++++ b/supabase/functions/mtt-weekly-workouts/index.ts
+@@ -65,7 +65,6 @@ type LlmCause =
+ 
+ export type { LlmCause }
+ export type { LlmResult }
+-export { workoutJsonSchema, disciplineBlockSchema, toContentBlock, skeletonTitle, CHOICE_GROUP_MESSAGE, buildTelegramDayMessages }
+ 
+ interface LlmTokens {
+   prompt?: number
+@@ -265,28 +264,6 @@ export function renderStaticContent(skeleton: WeekSkeleton, year: number, weekNu
+   }
+ }
+ 
+-function parseJsonLoose(text: string): { value: unknown | null; error: string | null } {
+-  let t = text.trim()
+-  // Rimuovi BOM e caratteri di controllo iniziali
+-  t = t.replace(/^\uFEFF|\u0000/g, '')
+-  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/i)
+-  if (fence) t = fence[1].trim()
+-  const start = t.indexOf('{')
+-  const end = t.lastIndexOf('}')
+-  if (start === -1 || end === -1 || end <= start) return { value: null, error: 'nessuna parentesi graffa trovata' }
+-  const jsonStr = t.slice(start, end + 1)
+-  try {
+-    return { value: JSON.parse(jsonStr), error: null }
+-  } catch {
+-    // Tentativo di riparazione: rimuovi virgole trailing prima di } o ]
+-    const fixed = jsonStr.replace(/,\s*}/g, '}').replace(/,\s*]/g, ']')
+-    try {
+-      return { value: JSON.parse(fixed), error: null }
+-    } catch {
+-      return { value: null, error: 'JSON non valido dopo riparazione' }
+-    }
+-  }
+-}
+ 
+ export function validateContent(c: unknown, skeleton: WeekSkeleton): string | null {
+   if (!c || typeof c !== 'object') return 'non è un oggetto'
+@@ -483,6 +460,8 @@ const workoutJsonSchema = {
+   },
+ }
+ 
++export { workoutJsonSchema, disciplineBlockSchema, toContentBlock, skeletonTitle, CHOICE_GROUP_MESSAGE, buildTelegramDayMessages }
++
+ function llmLog(kind: LlmCause, extra: Record<string, unknown>): void {
+   try {
+     console.log(
+@@ -1126,7 +1105,8 @@ if (import.meta.main) {
+         try {
+           newsletter = await dispatchNewsletter(supabaseClient, workout, null)
+         } catch (e) {
+-          newsletter = { error: e instanceof Error ? e.message : String(e) }
++          console.error(e)
++          newsletter = { error: 'Errore invio newsletter' }
+         }
+       }
+ 
+@@ -1188,7 +1168,8 @@ if (import.meta.main) {
+     } catch {
+       // non bloccare se nemmeno la notifica Telegram riesce
+     }
+-    return new Response(JSON.stringify({ error: error.message }), {
++    console.error(error)
++    return new Response(JSON.stringify({ error: 'Errore interno' }), {
+       headers: { ...headers, 'Content-Type': 'application/json' },
+       status: 400,
+     })

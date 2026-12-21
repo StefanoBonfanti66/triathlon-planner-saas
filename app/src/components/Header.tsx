@@ -1,7 +1,7 @@
 import React, { memo } from 'react';
 import { NavLink } from 'react-router-dom';
 import { supabase } from '../supabaseClient';
-import { LogOut, Shield, Users, LayoutDashboard, Heart, BookOpen, Activity, Calendar } from 'lucide-react';
+import { LogOut, Shield, Users, LayoutDashboard, Heart, BookOpen, Activity } from 'lucide-react';
 
 const ADMIN_EMAIL = "bonfantistefano4@gmail.com";
 

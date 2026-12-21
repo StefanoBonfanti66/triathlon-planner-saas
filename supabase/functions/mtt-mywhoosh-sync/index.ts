@@ -4,7 +4,6 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 const MTT_ADMIN_EMAILS = ['sbonfanti@hotmail.com', 'bonfantistefano4@gmail.com']
 const MTT_TEAM_ID = 'mtt'
 
-const MYWHOOSH_LOGIN_URL = 'https://services.mywhoosh.com/http-service/api/login'
 const MYWHOOSH_UPLOAD_URL = 'https://coaching.mywhoosh.com/api/v2/client/custom-workout-upload'
 const MYWHOOSH_DOWNLOAD_URL = 'https://services.mywhoosh.com/http-service/v1/mobile/workout/download'
 
@@ -407,7 +406,7 @@ serve(async (req) => {
 
     await requireMttAdmin(supabaseClient, req)
 
-    const { action, year, week_number, workout_id, dry_run } = await req.json()
+    const { action, year, week_number, dry_run } = await req.json()
 
     if (action === 'login') {
       const loginResult = await mywhooshLogin()
@@ -708,7 +707,8 @@ serve(async (req) => {
 
     throw new Error('Azione non supportata')
   } catch (error: any) {
-    return new Response(JSON.stringify({ error: error.message }), {
+    console.error(error)
+    return new Response(JSON.stringify({ error: 'Errore interno' }), {
       headers: { ...headers, 'Content-Type': 'application/json' },
       status: 400,
     })

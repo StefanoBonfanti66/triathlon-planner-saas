@@ -8,7 +8,7 @@ import { User, Calendar, Users, Plus, Check, ExternalLink } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import racesData from "../races_full.json";
 import FitriResultBadge from '../FitriResultBadge';
-import { fetchFitriResults, indexResultsByDate, findFitriResult, parseFitriId, plannerDateToKey, todayKey, FitriResultsByDate } from '../fitri';
+import { fetchFitriResults, findFitriResult, parseFitriId, plannerDateToKey, todayKey, FitriResultsByDate } from '../fitri';
 
 interface TeamParticipant {
   name: string;

@@ -38,6 +38,8 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           GITHUB_EVENT: ${{ github.event_name }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: 8167454134
         run: |
           node << 'SCRIPT'
           const { createClient } = require('@supabase/supabase-js');
@@ -47,6 +49,30 @@ jobs:
             process.env.SUPABASE_SERVICE_ROLE_KEY,
             { auth: { persistSession: false } }
           );
+
+          const TELEGRAM_CHAT_ID = process.env.TELEGRAM_CHAT_ID;
+          const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
+
+          async function sendTelegram(text) {
+            if (!TELEGRAM_BOT_TOKEN || !TELEGRAM_CHAT_ID) {
+              console.log('Telegram non configurato, salto notifica.');
+              return;
+            }
+            try {
+              await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  chat_id: TELEGRAM_CHAT_ID,
+                  text,
+                  parse_mode: 'Markdown',
+                  disable_web_page_preview: true,
+                }),
+              });
+            } catch (e) {
+              console.error('Errore invio notifica Telegram:', e);
+            }
+          }
 
             async function sendApproved() {
             const now = new Date();
@@ -70,17 +96,27 @@ jobs:
 
             // Calcolo ISO 8601 della settimana (allineato al frontend e a periodization.ts)
             function getISOWeek(d) {
-              const date = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+              const date = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
               const dayNum = date.getUTCDay() || 7;
               date.setUTCDate(date.getUTCDate() + 4 - dayNum);
               const yearStart = new Date(Date.UTC(date.getUTCFullYear(), 0, 1));
               return Math.ceil(((date.getTime() - yearStart.getTime()) / 86400000 + 1) / 7);
             }
 
-            const year = now.getFullYear();
-            const weekNumber = getISOWeek(now);
+            const isScheduled = process.env.GITHUB_EVENT === 'schedule';
 
-            console.log(`Checking workouts for week ${weekNumber}/${year}`);
+            // La domenica il cron deve inviare la settimana che inizia lunedì
+            // (così gli atleti possono caricarla su Garmin/calendario), non
+            // quella che si sta chiudendo. Il dispatch manuale resta sulla
+            // settimana corrente e non auto-approva.
+            const target = new Date(now.getTime());
+            if (isScheduled) target.setUTCDate(target.getUTCDate() + 1);
+
+            const year = target.getUTCFullYear();
+            const weekNumber = getISOWeek(target);
+            const autoApprove = isScheduled;
+
+            console.log(`Checking workouts for week ${weekNumber}/${year} (autoApprove=${autoApprove})`);
 
             const { data: workouts, error } = await supabase
               .from('team_workouts')
@@ -88,19 +124,48 @@ jobs:
               .eq('team_id', 'mtt')
               .eq('year', year)
               .eq('week_number', weekNumber)
-              .eq('status', 'approved');
+              .in('status', ['approved', 'draft']);
 
             if (error) {
               console.error('Error:', error);
               process.exit(1);
             }
 
-            if (!workouts || workouts.length === 0) {
+            let approved = (workouts || []).filter((w) => w.status === 'approved');
+
+            // Rete di sicurezza: se nessuno ha approvato la settimana entro le
+            // 16:00 di domenica, approva i draft generati e validati
+            // (numerical=ok) e inviali. Un draft non valido resta fermo.
+            if (autoApprove && approved.length === 0) {
+              const candidates = (workouts || []).filter(
+                (w) =>
+                  w.status === 'draft' &&
+                  typeof w.ai_prompt_used === 'string' &&
+                  w.ai_prompt_used.includes('numerical=ok')
+              );
+              for (const candidate of candidates) {
+                const { error: approveError } = await supabase
+                  .from('team_workouts')
+                  .update({ status: 'approved' })
+                  .eq('id', candidate.id)
+                  .eq('status', 'draft');
+                if (approveError) {
+                  console.error('Auto-approve error:', approveError);
+                  process.exitCode = 1;
+                } else {
+                  console.log(`Auto-approved draft ${candidate.id} (${candidate.generated_by || 'unknown'})`);
+                  approved.push({ ...candidate, status: 'approved' });
+                  await sendTelegram(`🔄 *Auto-approvata settimana ${weekNumber}/${year}*\nDraft validato (numerical=ok) approvato automaticamente alle 16:00.`);
+                }
+              }
+            }
+
+            if (approved.length === 0) {
               console.log('No approved workouts to send');
               return;
             }
 
-            for (const workout of workouts) {
+            for (const workout of approved) {
               console.log(`Sending workout ${workout.id}`);
               const { data, error: sendError } = await supabase.functions.invoke('mtt-weekly-workouts', {
                 body: { action: 'send', workout_id: workout.id }
@@ -110,8 +175,65 @@ jobs:
                 console.error('Send error:', sendError);
                 await supabase.from('team_workouts').update({ status: 'error' }).eq('id', workout.id);
                 process.exitCode = 1;
+                await sendTelegram(`❌ *Errore invio settimana ${weekNumber}/${year}*\n${workout.content?.title || workout.id}\nErrore: ${sendError.message || String(sendError)}`);
               } else {
                 console.log('Sent successfully:', data);
+                // Robustness: la risposta di send include anche il risultato
+                // della newsletter (best-effort). Se fallisce, lo segnaliamo
+                // in modo visibile nei log del workflow.
+                if (data?.newsletter?.error || data?.newsletter?.failed > 0) {
+                  console.error(
+                    'Newsletter error:',
+                    data.newsletter.error ||
+                      `${data.newsletter.failed}/${data.newsletter.total} email fallite`
+                  );
+                  process.exitCode = 1;
+                  await sendTelegram(`⚠️ *Newsletter fallita per settimana ${weekNumber}/${year}*\n${workout.content?.title || workout.id}\n${data.newsletter.error || data.newsletter.failed + '/' + data.newsletter.total + ' email fallite'}`);
+                } else {
+                  await sendTelegram(`✅ *Settimana ${weekNumber}/${year} inviata*\n${workout.content?.title}\nTelegram + newsletter consegnati.`);
+                }
+              }
+            }
+
+            // Prepara la settimana successiva come draft (solo run programmata)
+            // così gli admin possono modificarla durante la settimana prima di domenica.
+            if (isScheduled && approved.length > 0) {
+              const nextMonday = new Date(target.getTime());
+              const targetDay = target.getUTCDay() || 7; // 1=Lun … 7=Dom
+              nextMonday.setUTCDate(target.getUTCDate() - (targetDay - 1) + 7);
+              const nextYear = nextMonday.getUTCFullYear();
+              const nextWeekNumber = getISOWeek(nextMonday);
+
+              const { data: existingNext } = await supabase
+                .from('team_workouts')
+                .select('id, status')
+                .eq('team_id', 'mtt')
+                .eq('year', nextYear)
+                .eq('week_number', nextWeekNumber);
+
+              if (!existingNext || existingNext.length === 0) {
+                const { error: genError } = await supabase.functions.invoke(
+                  'mtt-weekly-workouts',
+                  {
+                    body: {
+                      action: 'generate',
+                      year: nextYear,
+                      week_number: nextWeekNumber,
+                    },
+                  }
+                );
+                if (genError) {
+                  console.error('Generate next week error:', genError);
+                  process.exitCode = 1;
+                  await sendTelegram(`❌ *Errore generazione settimana ${nextWeekNumber}/${nextYear}*\n${genError.message || String(genError)}`);
+                } else {
+                  console.log(`Prepared next week ${nextWeekNumber}/${nextYear} as draft`);
+                  await sendTelegram(`📅 *Settimana ${nextWeekNumber}/${nextYear} preparata*\nBozza generata come draft. Puoi modificarla dall'app prima di domenica.`);
+                }
+              } else {
+                console.log(
+                  `Next week ${nextWeekNumber}/${nextYear} already exists (${existingNext.length} workout(s)) — generation skipped`
+                );
               }
             }
           }

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-12",
+  "updated_at": "2026-12-05",
   "state": "active",
-  "phase": "delivery",
-  "next_action": "Fixare Access-Control-Allow-Headers sulla Edge Function mtt-weekly-workouts v68 (deployata su Supabase, commit 3e4456e), poi rigenerare settimana 46/2026 con LLM attivo dalla pagina Admin tab Allenamenti Settimanali MTT"
+  "phase": "Manutenzione",
+  "next_action": "Attendere invio automatico W50 domani 6/12 alle 16:00 Europe/Rome (workflow su main con auto-approve + notifiche Telegram). Verificare consegna Telegram gruppo + newsletter. Preparare W51 se necessaria."
 }

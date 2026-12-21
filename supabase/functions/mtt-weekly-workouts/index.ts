@@ -2,6 +2,11 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { buildWeekSkeleton, dateFromIsoWeek, WeekSkeleton, SkeletonSession, Discipline } from './periodization.ts'
 import {
+  REFERENCE_PROFILE,
+  referenceZones,
+  validateNumericalWeek,
+} from './numerical-validation.ts'
+import {
   buildNewsletterHtml,
   newsletterPlainText,
   getTeamRecipients,
@@ -11,6 +16,17 @@ import {
 
 const MTT_ADMIN_EMAILS = ['sbonfanti@hotmail.com', 'bonfantistefano4@gmail.com']
 const MTT_FALLBACK_CHAT_ID = '-5117971075'
+const CHOICE_GROUP_MESSAGE = '*Scegli una sola opzione per questo giorno: gruppo con Simone oppure una delle due alternative autonome.*\n\n'
+// Telegram consiglia al massimo ~20 messaggi/minuto per chat di gruppo.
+const TELEGRAM_SEND_INTERVAL_MS = 3100
+const TELEGRAM_MAX_SEND_ATTEMPTS = 4
+
+/** Ritardo prima del prossimo tentativo: null se l'errore non è ritentabile. */
+export function telegramRetryDelayMs(status: number, retryAfterSeconds: number | null, attempt: number): number | null {
+  if (status !== 429 && status < 500) return null
+  if (retryAfterSeconds !== null && retryAfterSeconds > 0) return (retryAfterSeconds + 1) * 1000
+  return 2 ** attempt * 1000
+}
 
 const DISCIPLINES: Discipline[] = ['swim', 'bike', 'run', 'strength']
 const DAY_ORDER = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica']
@@ -43,11 +59,12 @@ type LlmCause =
   | 'unexpected-finish-reason'
   | 'parse-failed'
   | 'validation-failed'
+  | 'normalization-failed'
+  | 'post-normalization-validation-failed'
   | 'ai-ok'
 
 export type { LlmCause }
 export type { LlmResult }
-export { workoutJsonSchema, disciplineBlockSchema }
 
 interface LlmTokens {
   prompt?: number
@@ -66,15 +83,16 @@ interface LlmResult {
   tokens?: LlmTokens
   parseError?: string
   validationError?: string
+  normalizationError?: string
 }
 
 const baseCorsHeaders = {
-  // DEBUG_FORCE_REDEPLOY_v2  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Vary': 'Origin',
 }
 
-function corsHeadersFor(req: Request) {
+export function corsHeadersFor(req: Request) {
   const origin = req.headers.get('Origin') ?? ''
   const allowed = origin === 'https://triathlon-planner-saas.vercel.app'
     || /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)
@@ -127,15 +145,22 @@ async function requireMttAdmin(supabaseClient: any, req: Request) {
 }
 
 function toContentBlock(s: SkeletonSession) {
+  const isCoachAppointment = s.coachAppointment === true
   return {
     discipline: s.discipline,
+    sessionId: s.sessionId,
     title: s.title,
     duration: s.duration,
     ...(s.day ? { day: s.day } : {}),
+    ...(s.time ? { time: s.time } : {}),
+    ...(isCoachAppointment ? { coachAppointment: true } : {}),
+    ...(s.choiceGroup ? { choiceGroup: s.choiceGroup } : {}),
     ...(s.optional ? { optional: true } : {}),
-    warmup: DEFAULT_WARMUP[s.discipline],
-    main: s.mainOutline,
-    cooldown: DEFAULT_COOLDOWN[s.discipline],
+    warmup: isCoachAppointment ? [] : (s.warmup ?? DEFAULT_WARMUP[s.discipline]),
+    main: isCoachAppointment
+      ? ['Appuntamento con il coach Simone. Il programma della seduta è deciso dal coach.']
+      : s.mainOutline,
+    cooldown: isCoachAppointment ? [] : (s.cooldown ?? DEFAULT_COOLDOWN[s.discipline]),
     tips: s.discipline === 'strength'
       ? [`Intensità: ${s.intensity}`, `Focus: ${s.focus}`, 'A corpo libero: nessuna attrezzatura, mai a cedimento']
       : [`Intensità: ${s.intensity}`, `Focus: ${s.focus}`],
@@ -143,73 +168,102 @@ function toContentBlock(s: SkeletonSession) {
   }
 }
 
+// Normalizzazione unica degli appuntamenti con Simone (coeur: percorso AI e fallback).
+// Per gli appuntamenti coach impone deterministamente titolo, giorno, orario, durata 60min,
+// coachAppointment, choiceGroup, optional coerente, e svuota tutti i campi tecnici.
+// Non conserva titolo/durata prodotti dal modello per gli appuntamenti.
+// Non consente al modello di attribuire coachAppointment a sessioni autonome.
+function normalizeBlock(block: Record<string, unknown>, skeletonSession: SkeletonSession): Record<string, unknown> {
+  const isCoach = skeletonSession.coachAppointment === true
+  const normalized: Record<string, unknown> = {
+    discipline: skeletonSession.discipline,
+    sessionId: skeletonSession.sessionId,
+    title: skeletonSession.title,
+    day: skeletonSession.day ?? null,
+    time: skeletonSession.time ?? null,
+    optional: skeletonSession.optional ?? null,
+    coachAppointment: skeletonSession.coachAppointment ?? null,
+    choiceGroup: skeletonSession.choiceGroup ?? null,
+    duration: skeletonSession.duration,
+    warmup: [],
+    main: [],
+    cooldown: [],
+    tips: [],
+  }
+  if (!isCoach) {
+    // Per le sessioni autonome si conservano i contenuti tecnici prodotti dal modello o dallo skeleton,
+    // ma si garantiscono i campi strutturali coerenti. Priorità: blocco sorgente > scheletro > default.
+    normalized.warmup = Array.isArray(block.warmup) && block.warmup.length > 0
+      ? block.warmup
+      : Array.isArray(skeletonSession.warmup) && skeletonSession.warmup.length > 0
+        ? skeletonSession.warmup
+        : DEFAULT_WARMUP[skeletonSession.discipline]
+    normalized.main = Array.isArray(block.main) && block.main.length > 0 ? block.main : skeletonSession.mainOutline
+    normalized.cooldown = Array.isArray(block.cooldown) && block.cooldown.length > 0
+      ? block.cooldown
+      : Array.isArray(skeletonSession.cooldown) && skeletonSession.cooldown.length > 0
+        ? skeletonSession.cooldown
+        : DEFAULT_COOLDOWN[skeletonSession.discipline]
+    normalized.tips = Array.isArray(block.tips) && block.tips.length > 0
+      ? block.tips
+      : [`Intensità: ${skeletonSession.intensity}`, `Focus: ${skeletonSession.focus}`]
+  } else {
+    // Appuntamento coach: una sola nota non tecnica, nessun dettaglio tecnico.
+    normalized.main = [
+      'Appuntamento con il coach Simone. Il programma della seduta è deciso dal coach.',
+    ]
+  }
+  return normalized
+}
+
 function skeletonTitle(skeleton: WeekSkeleton, year: number, weekNumber: number): string {
   const recovery = skeleton.isRecovery ? ' · scarico' : ''
   return `Allenamenti MTT - Settimana ${weekNumber}/${year} · ${skeleton.phaseLabel} (sett. ${skeleton.weekInMeso}/4${recovery})`
 }
 
-function renderStaticContent(skeleton: WeekSkeleton, year: number, weekNumber: number) {
+export function renderStaticContent(skeleton: WeekSkeleton, year: number, weekNumber: number) {
   const pick = (d: Discipline) =>
-    skeleton.sessions.filter((s) => s.discipline === d).map(toContentBlock)
+    skeleton.sessions.filter((s) => s.discipline === d).map((s) => normalizeBlock({}, s))
+
+  // Testo unico: la stessa intro viene mostrata in app, inviata su Telegram e nella newsletter.
+  const intro = [
+    `Ciao squadra, ecco il piano di questa settimana.`,
+    `Nuovo formato: 3 discipline obbligatorie (nuoto, bici, corsa) + 2 di forza a corpo libero, più le facoltative per chi vuole aggiungere. Il martedì sera la corsa è la seduta di gruppo con il coach; il giovedì il nuoto è la seduta di gruppo in piscina, con un'ora a disposizione e il lavoro deciso dal coach. In questo momento siamo in fase ${skeleton.phaseLabel.toLowerCase()}: ${skeleton.mesoProgression}. ${skeleton.isRecovery ? 'Questa è una settimana di scarico: riduciamo i volumi per permettere al corpo di assorbire il lavoro delle settimane precedenti.' : 'Stiamo costruendo solide basi aerobiche e di forza: il programma è collettivo e ogni atleta applica le intensità relative (%FTP, zone CSS, ritmo T) ai propri valori soglia.'}`,
+    `⚠️ Prima di iniziare: tarare i propri valori. FTP = 0,95 × potenza media dei 20 minuti al massimo sostenibile (test da ripetere ogni 6 settimane); CSS = (T400 - T200)/2 secondi per 100 m (retest ogni 4-6 settimane); ritmo T da una gara recente. Il programma è collettivo: le intensità sono percentuali e bande relative, ogni atleta applica i propri valori. Clicca il bottone "Come fare il test FTP" nella email per la guida passo passo.`,
+    `Come leggere le intensità: bici in %FTP (Z1 <55%, Z2 56-75%, Z3 76-90%, Z4 91-105%), nuoto in CSS + secondi/100 m, corsa in bande E/T/I sul proprio ritmo. L'RPE (sforzo percepito 1-10: 3-4 fondo facile, 5-6 soglia, 7-8 duro) è solo un fallback dichiarato finché non si hanno i valori; gli esempi assoluti in newsletter sono dichiarati "di riferimento".`,
+    'Gli allenamenti sono un punto di partenza: adatta intensità e durate alle tue sensazioni, senza forzare. Se hai dubbi, chiedi nel gruppo Telegram.',
+    'Buon allenamento!',
+  ].join('\n\n')
 
   return {
     week_number: weekNumber,
     year,
     title: skeletonTitle(skeleton, year, weekNumber),
-    intro: `Fase ${skeleton.phaseLabel} — ${skeleton.mesoProgression}. Struttura della settimana: 3 sedute obbligatorie (nuoto, bici, corsa) + 2 di forza a corpo libero, più le sedute facoltative. Il martedì sera la corsa è la seduta di gruppo con il coach; il giovedì il nuoto è la seduta di gruppo in piscina (60 minuti con il coach). Allenamenti non personalizzati pensati per amatori 30-60 anni: adatta intensità e volumi in base alle tue sensazioni.`,
+    intro,
     swim: pick('swim'),
     bike: pick('bike'),
     run: pick('run'),
     strength: pick('strength'),
     notes: 'Ricorda: idratazione e alimentazione adatte al tuo tipo di allenamento. Le sedute di forza sono a corpo libero, mai a cedimento. In caso di dubbi o fastidi, consulta il tuo medico.',
     tips_by_discipline: {
-      swim: ['Focus su tecnica > distanza', 'Usa pull/pinne con moderazione', 'Recuperi completi nelle serie forti'],
+      swim: ['Varia gli attrezzi: pull, palette, pinne, boccaglio e tavoletta, uno o più insieme, cambiando combinazione ogni serie', 'Nessun blocco ripetitivo oltre 200 m consecutivi', 'Nuoto in Z2 a CSS + 7-16”/100 m, tecnica a RPE 3-4'],
       bike: ['Mantenimento + controllo respirazione', 'Idratazione importante per uscite >1h', 'Nei blocchi in piedi non perdere la cadenza'],
       run: ['Aumenta gradualmente se riprendi', 'Scarpe adatte e terreni idonei', 'Le andature servono per la tecnica, non per la fatica'],
       strength: ['Tecnica pulita prima di tutto: meglio meno ripetizioni e ben fatte', 'Mai a cedimento, lascia 2-3 ripetizioni di margine', 'Respira sempre, senza trattenere il fiato'],
     },
     adaptation_tips: {
-      ftp: 'Prima di tutto: esegui il test FTP (20 minuti al massimo sostenibile, vedi la guida nel bottone della newsletter). FTP = valore medio della potenza dei 20 minuti × 0,95. È il tuo punto di riferimento per tutte le zone di allenamento: se non lo conosci ancora, usa la Regola della Conversazione (RPE 3-4, devi riuscire a parlare mentre ti alleni). Una volta che hai l\'FTP, lavoriamo tra 65-80% di esso. Rifai il test ogni 6 settimane per aggiornare le zone man mano che migliori.',
+      ftp: 'Applica le percentuali al tuo FTP: Z2 = 56-75%, Z3 = 76-90%, con esempi di riferimento dichiarati tale. Se non hai ancora l\'FTP, usa RPE 3-4 per il fondo e 6 per la soglia: è un fallback esplicito, non il metodo. FTP = 0,95 × potenza media dei 20 minuti al massimo sostenibile; ripeti il test ogni 6 settimane. Per il nuoto applica la stessa logica al CSS e per la corsa al ritmo T.',
       vo2max: 'Per gli intervalli, se conosci i tuoi valori VO2max, rimani tra 85-92%. Altrimenti riduci l\'intensità finché non riesci a recuperare bene tra le ripetizioni.',
       pace: 'Per la corsa, usa il tuo ritmo facile (circa 1-1\'30" più lento del tuo 5K) come riferimento. Se non hai tempi di riferimento, parti dal \'comfortably hard\' molto conservativo.',
     },
     newsletter: {
       subject: `Allenamenti MTT · Settimana ${weekNumber}/${year} — ${skeleton.phaseLabel}`,
-      intro: [
-        `Ciao squadra, ecco il piano di questa settimana.`,
-        `Nuovo formato: 3 sedute obbligatorie (nuoto, bici, corsa) + 2 di forza a corpo libero, più le facoltative per chi vuole aggiungere. Il martedì sera la corsa è la seduta di gruppo con il coach; il giovedì il nuoto è la seduta di gruppo in piscina, con un'ora a disposizione e il lavoro deciso dal coach. In questo momento siamo in fase ${skeleton.phaseLabel.toLowerCase()}: ${skeleton.mesoProgression}. ${skeleton.isRecovery ? 'Questa è una settimana di scarico: riduciamo i volumi per permettere al corpo di assorbire il lavoro delle settimane precedenti.' : 'Stiamo costruendo solide basi aerobiche e di forza con volumi e intensità pensati per atleti amatori.'}`,
-        `⚠️ Prima di iniziare: esegui il **test FTP**. È un test di 20 minuti al massimo sostenibile in bici: il risultato (media potenza × 0,95) definisce le tue zone di allenamento, cioè l'intensità giusta per ogni seduta. Senza FTP non sappiamo se RPE 3 per te è troppo facile o troppo duro. Clicca il bottone "Come fare il test FTP" nella email per la guida passo passo. Rifai il test ogni 6 settimane per tenere aggiornate le tue zone man mano che migliori.`,
-        `Come regolare l'intensità: usiamo l'RPE (Rate of Perceived Exertion, "sforzo percepito" su scala 1-10). 1-2 = recupero, 3-4 = fondo aerobico (parli mentre ti alleni), 5-6 = soglia (respiro affannato ma sostenibile), 7-8 = duro, 9-10 = massimo. Se leggi un'allenamento con "RPE 3", significa che devi tenere un ritmo molto facile, quasi chiacchierato.`,
-        'Gli allenamenti sono un punto di partenza: adatta intensità e durate alle tue sensazioni, senza forzare. Se hai dubbi, chiedi nel gruppo Telegram.',
-        'Buon allenamento!',
-      ].join('\n\n'),
+      intro,
       extra: '',
     },
   }
 }
 
-function parseJsonLoose(text: string): { value: unknown | null; error: string | null } {
-  let t = text.trim()
-  // Rimuovi BOM e caratteri di controllo iniziali
-  t = t.replace(/^\uFEFF|\u0000/g, '')
-  const fence = t.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  if (fence) t = fence[1].trim()
-  const start = t.indexOf('{')
-  const end = t.lastIndexOf('}')
-  if (start === -1 || end === -1 || end <= start) return { value: null, error: 'nessuna parentesi graffa trovata' }
-  const jsonStr = t.slice(start, end + 1)
-  try {
-    return { value: JSON.parse(jsonStr), error: null }
-  } catch {
-    // Tentativo di riparazione: rimuovi virgole trailing prima di } o ]
-    const fixed = jsonStr.replace(/,\s*}/g, '}').replace(/,\s*]/g, ']')
-    try {
-      return { value: JSON.parse(fixed), error: null }
-    } catch {
-      return { value: null, error: 'JSON non valido dopo riparazione' }
-    }
-  }
-}
 
 export function validateContent(c: unknown, skeleton: WeekSkeleton): string | null {
   if (!c || typeof c !== 'object') return 'non è un oggetto'
@@ -236,8 +290,34 @@ export function validateContent(c: unknown, skeleton: WeekSkeleton): string | nu
       if (!Array.isArray(block.main) || block.main.length < 1 || (block.main as unknown[]).some((x) => typeof x !== 'string')) {
         return `${d}: main non valido`
       }
+      const isCoach = block.coachAppointment === true
+      if (!isCoach) {
+        if (!Array.isArray(block.warmup) || block.warmup.length < 1) return `${d}: warmup mancante per alternativa ${block.title}`
+        if (!Array.isArray(block.cooldown) || block.cooldown.length < 1) return `${d}: cooldown mancante per alternativa ${block.title}`
+      }
+      if (typeof block.sessionId !== 'string' || !block.sessionId.trim()) return `${d}: sessionId mancante`
     }
   }
+
+  // Controlli di associazione sicura: sessionId sconosciuti, duplicati, coachAppointment su sessioni autonome, sessioni mancanti.
+  const byId = new Map<string, SkeletonSession>()
+  for (const s of skeleton.sessions) byId.set(s.sessionId, s)
+  const seenIds = new Set<string>()
+  for (const d of DISCIPLINES) {
+    const arr = o[d]
+    if (!Array.isArray(arr)) continue
+    for (const block of arr as Array<Record<string, unknown>>) {
+      const sid = block.sessionId as string | undefined
+      if (!sid) return `${d}: sessionId mancante`
+      const skel = byId.get(sid)
+      if (!skel) return `${d}: sessionId sconosciuto ${sid}`
+      if (seenIds.has(sid)) return `${d}: sessionId duplicato ${sid}`
+      seenIds.add(sid)
+      if (block.coachAppointment === true && skel.coachAppointment !== true) return `${d}: coachAppointment non autorizzato per ${sid}`
+    }
+  }
+  const missing = skeleton.sessions.filter((s) => !seenIds.has(s.sessionId))
+  if (missing.length > 0) return `sessioni mancanti: ${missing.map((m) => m.sessionId).join(', ')}`
 
   const at = o.adaptation_tips as Record<string, unknown> | undefined
   if (!at || typeof at.ftp !== 'string' || typeof at.vo2max !== 'string' || typeof at.pace !== 'string') {
@@ -257,35 +337,75 @@ export function validateContent(c: unknown, skeleton: WeekSkeleton): string | nu
   return null
 }
 
-// Il giorno e il carattere facoltativo sono decisi dallo scheletro, non dal LLM:
-// li ricopiamo per garantire una settimana coerente anche se il modello li omette.
-function applySkeletonMeta(content: Record<string, unknown>, skeleton: WeekSkeleton) {
+// Il giorno e il carattere facoltativo sono decisi dallo scheletro, non dal LLM.
+// L'associazione blocco-sessione avviene per sessionId (identificatore stabile), mai per indice
+// né per titolo libero. Prima dell'associazione si verificano:
+// identificatori sconosciuti, duplicati, sessioni mancanti, disciplina incompatibile.
+// In caso di associazione non sicura viene restituito un errore e il chiamante usa il fallback.
+function applySkeletonMeta(content: Record<string, unknown>, skeleton: WeekSkeleton): string | null {
+  const byId = new Map<string, SkeletonSession>()
+  for (const s of skeleton.sessions) {
+    if (byId.has(s.sessionId)) return `sessionId duplicato nello skeleton: ${s.sessionId}`
+    byId.set(s.sessionId, s)
+  }
+
+  const seenIds = new Set<string>()
+
+  const swimAltHint = skeleton.sessions
+    .find((s) => s.discipline === 'swim' && /gruppo/i.test(s.title))
+    ?.mainOutline.find((line) => line.startsWith('Se non puoi venire al gruppo'))
+
   for (const d of DISCIPLINES) {
     const blocks = content[d]
     if (!Array.isArray(blocks)) continue
-    const sessions = skeleton.sessions.filter((s) => s.discipline === d)
-    blocks.forEach((raw, i) => {
+    for (const raw of blocks) {
       const block = raw as Record<string, unknown>
-      const s = sessions[i]
-      if (!s) return
-      block.discipline = d
-      if (s.day) block.day = s.day
-      if (s.optional) block.optional = true
-      if (typeof block.duration !== 'string' || !block.duration.trim()) block.duration = s.duration
-      if (typeof block.title !== 'string' || !block.title.trim()) block.title = s.title
-    })
+      const sessionId = typeof block.sessionId === 'string' ? block.sessionId : undefined
+      if (!sessionId) return `${d}: blocco senza sessionId`
+      const s = byId.get(sessionId)
+      if (!s) return `${d}: sessionId sconosciuto ${sessionId}`
+      if (seenIds.has(sessionId)) return `${d}: sessionId duplicato ${sessionId}`
+      seenIds.add(sessionId)
+      if (s.discipline !== d) return `${d}: disciplina incompatibile per sessionId ${sessionId} (attesa ${s.discipline})`
+
+      const normalized = normalizeBlock(block, s)
+      Object.assign(block, normalized)
+
+      // Reintegra il rimando gruppo/alternativa per il nuoto gruppo se il modello lo ha omesso
+      const isSwimGroup = d === 'swim' && s.coachAppointment === true && !!s.choiceGroup
+      if (isSwimGroup && swimAltHint) {
+        const main = Array.isArray(block.main) ? block.main as string[] : []
+        if (!main.some((line) => typeof line === 'string' && line.includes('Tecnica e variazioni'))) {
+          block.main = [...main, swimAltHint]
+        }
+      }
+    }
   }
+
+  const missing = skeleton.sessions.filter((s) => !seenIds.has(s.sessionId))
+  if (missing.length > 0) {
+    return `sessioni mancanti nel contenuto AI: ${missing.map((m) => `${m.sessionId} (${m.day} ${m.title})`).join(', ')}`
+  }
+
+  return null
 }
 
 const disciplineBlockSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['discipline', 'title', 'duration', 'warmup', 'main', 'cooldown', 'tips', 'day', 'optional'],
+  required: [
+    'discipline', 'sessionId', 'title', 'day', 'time', 'optional', 'coachAppointment',
+    'choiceGroup', 'duration', 'warmup', 'main', 'cooldown', 'tips',
+  ],
   properties: {
     discipline: { type: 'string' },
+    sessionId: { type: 'string' },
     title: { type: 'string' },
-    day: { type: 'string' },
-    optional: { type: 'boolean' },
+    day: { type: ['string', 'null'] },
+    time: { type: ['string', 'null'] },
+    optional: { type: ['boolean', 'null'] },
+    coachAppointment: { type: ['boolean', 'null'] },
+    choiceGroup: { type: ['string', 'null'] },
     duration: { type: 'string' },
     warmup: { type: 'array', items: { type: 'string' } },
     main: { type: 'array', items: { type: 'string' } },
@@ -340,6 +460,8 @@ const workoutJsonSchema = {
   },
 }
 
+export { workoutJsonSchema, disciplineBlockSchema, toContentBlock, skeletonTitle, CHOICE_GROUP_MESSAGE, buildTelegramDayMessages }
+
 function llmLog(kind: LlmCause, extra: Record<string, unknown>): void {
   try {
     console.log(
@@ -371,12 +493,16 @@ export async function renderWithLLM(
   const baseUrl = (Deno.env.get('LLM_BASE_URL') ?? 'https://api.groq.com/openai/v1').replace(/\/+$/, '')
   const model = Deno.env.get('LLM_MODEL') ?? 'openai/gpt-oss-120b'
 
+  const zonesWatts = referenceZones()
   const system = [
-    'Sei un coach di triathlon per amatori italiani di 30-60 anni (livello base-intermedio, distanze sprint/olimpico).',
+    'Sei un coach di triathlon per atleti FITRI professionisti che preparano i campionati italiani; il programma è collettivo e ogni atleta applica le intensità relative ai propri valori soglia.',
     'Devi produrre ESCLUSIVAMENTE un oggetto JSON valido, senza markdown né commenti, che rappresenta il piano allenamenti della settimana.',
-    'Regole: lingua italiana; intensità sempre in RPE (percezione) o %FC, MAI valori FTP assoluti; rispetta la struttura (sessioni, durate, titoli, fase, giorno) dello scheletro fornito, espandendo warmup/main/cooldown/tips in modo naturale e concreto;',
+    'Regole: lingua italiana tecnica ma leggibile; prescrivi SEMPRE intensità relativa: bici in %FTP e zone (Z1 <55%, Z2 56-75%, Z3 76-90%, Z4 91-105%), nuoto in %CSS o CSS + secondi/100 m, corsa in zone E/T/I con RPE; valori assoluti solo come esempi dichiarati "di riferimento", mai come prescrizione valida per tutti;',
+    'rispetta la struttura (sessioni, durate, titoli, fase, giorno) dello scheletro fornito, espandendo warmup/main/cooldown/tips in modo naturale e concreto;',
     'lo scheletro può contenere 4 discipline (nuoto, bici, corsa, forza): non eliminare le sedute di forza e non spostarle di giorno; la forza è a corpo libero, mai a cedimento;',
-    'varia le parole rispetto alla settimana precedente se indicata; tono pratico, incoraggiante, simpatico ma non troppo, senza pretese da elite; ogni block ha warmup/main/cooldown/tips come array di stringhe.',
+    'in nuoto varia gli attrezzi (pull buoy, palette, pinne, boccaglio, tavoletta): uno, più di uno o tutti assieme, ma cambia combinazione ogni serie; nessun blocco ripetitivo oltre 200 m consecutivi;',
+    `Profilo di riferimento per gli esempi (NON prescrizione): FTP ${REFERENCE_PROFILE.ftpWatts} W, CSS ${REFERENCE_PROFILE.cssPer100m}/100 m, T ${REFERENCE_PROFILE.tPacePerKm}/km. Zone bici: Z1 <${zonesWatts.Z1.max} W, Z2 ${zonesWatts.Z2.min}-${zonesWatts.Z2.max} W, Z3 ${zonesWatts.Z3.min}-${zonesWatts.Z3.max} W, Z4 ${zonesWatts.Z4.min}-${zonesWatts.Z4.max} W. Ogni numero assoluto va dichiarato "di riferimento": la prescrizione resta sempre percentuale.`,
+    'varia le parole rispetto alla settimana precedente se indicata; tono professionale da coach di squadra, non amatoriale e non da elite sponsorizzata; ogni block ha warmup/main/cooldown/tips come array di stringhe.',
   ].join(' ')
 
   const user = JSON.stringify({
@@ -395,17 +521,17 @@ export async function renderWithLLM(
     skeleton: skeleton.sessions,
     required_schema: {
       title: 'string',
-      intro: 'string',
-      swim: [{ discipline: 'swim', title: 'string', day: 'string', optional: 'boolean', duration: 'string', warmup: ['string'], main: ['string'], cooldown: ['string'], tips: ['string'] }],
-      bike: [{ discipline: 'bike', title: 'string', day: 'string', optional: 'boolean', duration: 'string', warmup: ['string'], main: ['string'], cooldown: ['string'], tips: ['string'] }],
-      run: [{ discipline: 'run', title: 'string', day: 'string', optional: 'boolean', duration: 'string', warmup: ['string'], main: ['string'], cooldown: ['string'], tips: ['string'] }],
-      strength: [{ discipline: 'strength', title: 'string', day: 'string', optional: 'boolean', duration: 'string', warmup: ['string'], main: ['string'], cooldown: ['string'], tips: ['string'] }],
+      intro: 'string — 3-5 paragrafi (separati da \\n\\n), testo UNICO mostrato in app, su Telegram e nella newsletter. Presenta il formato della settimana: 3 discipline obbligatorie (nuoto, bici, corsa) + 2 di forza a corpo libero, più le facoltative. Spiega che il programma è generico per tutta la squadra e che OGNI atleta applica le intensità relative ai propri valori soglia. Come PRIMA COSA invita a usare/tarare i valori: FTP = 0,95 × media dei 20 minuti al massimo sostenibile, test ogni 6 settimane; CSS = (T400 - T200)/2 secondi per 100 m, retest ogni 4-6 settimane; ritmo T da gara recente. Spiega le zone bici in %FTP (Z1 <55%, Z2 56-75%, Z3 76-90%, Z4 91-105%), il nuoto in CSS + secondi/100 m e la corsa in zone E/T/I con RPE. L\'RPE (1-10: 3-4 fondo facile, 5-6 soglia, 7-8 duro, 9-10 massimo) resta solo un fallback dichiarato finché non ci sono i valori. Ricorda la finestra gara luglio 2026 e che il taper va adattato alla gara individuale. Poi entra nel dettaglio della fase attuale e di cosa stiamo costruendo. Tono professionale da coach FITRI di squadra, non amatoriale e non da elite sponsorizzata.',
+      swim: [{ discipline: 'swim', sessionId: 'string', title: 'string', day: 'string', optional: 'boolean', time: 'string|null', coachAppointment: 'boolean|null', choiceGroup: 'string|null', duration: 'string', warmup: ['string'], main: ['string'], cooldown: ['string'], tips: ['string'] }],
+      bike: [{ discipline: 'bike', sessionId: 'string', title: 'string', day: 'string', optional: 'boolean', time: 'string|null', coachAppointment: 'boolean|null', choiceGroup: 'string|null', duration: 'string', warmup: ['string'], main: ['string'], cooldown: ['string'], tips: ['string'] }],
+      run: [{ discipline: 'run', sessionId: 'string', title: 'string', day: 'string', optional: 'boolean', time: 'string|null', coachAppointment: 'boolean|null', choiceGroup: 'string|null', duration: 'string', warmup: ['string'], main: ['string'], cooldown: ['string'], tips: ['string'] }],
+      strength: [{ discipline: 'strength', sessionId: 'string', title: 'string', day: 'string', optional: 'boolean', time: 'string|null', coachAppointment: 'boolean|null', choiceGroup: 'string|null', duration: 'string', warmup: ['string'], main: ['string'], cooldown: ['string'], tips: ['string'] }],
       notes: 'string',
       tips_by_discipline: { swim: ['string'], bike: ['string'], run: ['string'], strength: ['string'] },
-      adaptation_tips: { ftp: 'string (solo percezione/RPE)', vo2max: 'string', pace: 'string' },
+      adaptation_tips: { ftp: 'string — spiega come applicare Z2/Z3 al FTP personale, con RPE come fallback dichiarato', vo2max: 'string', pace: 'string — spiega il ritmo T e le bande E/T/I, non percentuali di FTP' },
       newsletter: {
         subject: 'string — oggetto email newsletter, max 60 char, es. "Allenamenti MTT · Settimana 46 — Forza e tecnica"',
-        intro: 'string — 3-5 paragrafi (separati da \\n\\n). Presenta il formato della settimana: 3 sedute obbligatorie (nuoto, bici, corsa) + 2 di forza a corpo libero, più le facoltative. Come PRIMA COSA invita gli atleti a eseguire il test FTP (20 min al massimo sostenibile, guida nel bottone della email) perché il risultato definisce le zone di allenamento e senza FTP non si può tarare l\'intensità; il test va ripetuto ogni 6 settimane. Spiega cos\'è l\'RPE (sforzo percepito su scala 1-10: 3-4 = fondo facile, 5-6 = soglia, 7-8 = duro, 9-10 = massimo). Poi entra nel dettaglio della fase attuale e di cosa stiamo costruendo. Tono caldo da coach, entusiasta ma professionale.',
+        intro: 'string — usa esattamente lo stesso testo del campo intro (verrà comunque allineato automaticamente)',
         extra: 'string — sempre stringa vuota "" (lo compila l\'admin)',
       },
     },
@@ -419,7 +545,7 @@ export async function renderWithLLM(
       body: JSON.stringify({
         model,
         temperature: 0.8,
-        max_completion_tokens: 4000,
+        max_completion_tokens: 16000,
         reasoning_effort: 'low',
         response_format: {
           type: 'json_schema',
@@ -506,10 +632,19 @@ export async function renderWithLLM(
       return { kind: 'validation-failed', status: res.status, finishReason, tokens, validationError }
     }
     const content = parsed as Record<string, unknown>
-    applySkeletonMeta(content, skeleton)
+    const normError = applySkeletonMeta(content, skeleton)
+    if (normError) {
+      llmLog('normalization-failed', {
+        model, status: res.status, finishReason, tokens, contentLength: text.length,
+        normalizationError: normError,
+      })
+      return { kind: 'normalization-failed', status: res.status, finishReason, tokens, normalizationError: normError }
+    }
     content.week_number = weekNumber
     content.year = year
     content.title = skeletonTitle(skeleton, year, weekNumber)
+    const nl = content.newsletter as Record<string, unknown> | undefined
+    if (nl) nl.intro = content.intro
     llmLog('ai-ok', { model, status: res.status, finishReason, tokens, contentLength: text.length })
     return { kind: 'ai-ok', content, model, status: res.status, finishReason, tokens }
   } catch (e: any) {
@@ -565,11 +700,14 @@ async function dispatchNewsletter(
   }
 }
 
-interface RenderBlock {
+export interface RenderBlock {
   title?: string
   duration?: string
   day?: string
+  time?: string
   optional?: boolean
+  coachAppointment?: boolean
+  choiceGroup?: string
   warmup?: string[]
   main?: string[]
   cooldown?: string[]
@@ -580,8 +718,10 @@ interface RenderBlock {
 function renderBlockMessage(block: RenderBlock, discipline: Discipline, includeDay: boolean): string {
   const meta = DISCIPLINE_META[discipline] ?? DISCIPLINE_META.run
   const dayPrefix = includeDay && block.day ? `${block.day} · ` : ''
+  const timePrefix = block.time ? ` alle ${block.time}` : ''
   const optional = block.optional ? ' · _facoltativo_' : ''
-  let msg = `*${meta.emoji} ${dayPrefix}${block.title ?? meta.label}*${block.duration ? ` (${block.duration})` : ''}${optional}\n\n`
+  const coach = block.coachAppointment ? ' · _coach Simone_' : ''
+  let msg = `*${meta.emoji} ${dayPrefix}${block.title ?? meta.label}*${timePrefix}${block.duration ? ` (${block.duration})` : ''}${optional}${coach}\n\n`
   if (block.warmup?.length) {
     msg += `*Riscaldamento:*\n${block.warmup.map((x) => `• ${x}`).join('\n')}\n\n`
   }
@@ -593,6 +733,27 @@ function renderBlockMessage(block: RenderBlock, discipline: Discipline, includeD
     msg += `*Consigli:*\n${block.tips.map((x) => `💡 ${x}`).join('\n')}\n`
   }
   return msg
+}
+
+// Costruisce i messaggi Telegram per un singolo giorno: avviso di scelta
+// una sola volta per gruppo di alternative, poi un messaggio per blocco.
+function buildTelegramDayMessages(
+  todays: Array<{ block: RenderBlock; discipline: Discipline }>,
+): string[] {
+  const messages: string[] = []
+  const seenGroups = new Set<string>()
+  for (const { block, discipline } of todays) {
+    if (block.choiceGroup && !seenGroups.has(block.choiceGroup)) {
+      const groupBlocks = todays.filter(({ block: b }) => b.choiceGroup === block.choiceGroup)
+      if (groupBlocks.length > 1) {
+        messages.push(CHOICE_GROUP_MESSAGE)
+        seenGroups.add(block.choiceGroup)
+      }
+    }
+    messages.push(renderBlockMessage(block, discipline, false))
+    if (block.brickRun) messages.push(renderBrickMessage(block))
+  }
+  return messages
 }
 
 function renderBrickMessage(block: RenderBlock): string {
@@ -626,6 +787,20 @@ export async function handleGenerate(
   const targetDate = dateFromIsoWeek(year, week_number)
   const skeleton = buildWeekSkeleton(targetDate)
 
+  // I numeri sono proprietà dello scheletro deterministico: validarli PRIMA
+  // del rendering LLM, così il modello può solo espanderli in prosa e non
+  // può introdurre progressioni o scarichi non coerenti col metodo.
+  const previousSkeleton = week_number > 1
+    ? buildWeekSkeleton(dateFromIsoWeek(year, week_number - 1))
+    : undefined
+  const numericalIssues = validateNumericalWeek(skeleton, previousSkeleton)
+  if (numericalIssues.length > 0) {
+    console.warn(
+      '[mtt-weekly-workouts] validazione numerica:',
+      numericalIssues.map((issue) => `${issue.code}: ${issue.message}`).join(' | '),
+    )
+  }
+
   const { data: prevWorkout } = await supabaseClient
     .from('team_workouts')
     .select('content')
@@ -638,9 +813,40 @@ export async function handleGenerate(
 
   const llmResult = await renderWithLLM(skeleton, year, week_number, previousTitle, fetchFn)
   const useAI = llmResult?.kind === 'ai-ok'
-  const workoutContent = useAI
-    ? (llmResult.content as Record<string, unknown>)
-    : renderStaticContent(skeleton, year, week_number)
+  let workoutContent: Record<string, unknown>
+
+  if (useAI) {
+    const rawContent = llmResult.content as Record<string, unknown>
+    // Validazione finale sul contenuto NORMALIZZATO (dopo applySkeletonMeta),
+    // prima di qualsiasi persistenza. I metadati autorevoli provengono dallo
+    // skeleton; i flag del modello (coachAppointment, sessionId, time, ecc.)
+    // non sono mai accettati acriticamente.
+    const postNormError = validateContent(rawContent, skeleton)
+    if (postNormError) {
+      llmLog('post-normalization-validation-failed', {
+        model: llmResult.model,
+        status: llmResult.status,
+        validationError: postNormError,
+      })
+      workoutContent = renderStaticContent(skeleton, year, week_number)
+    } else {
+      workoutContent = rawContent
+    }
+  } else {
+    workoutContent = renderStaticContent(skeleton, year, week_number)
+  }
+
+  // Intro unica: app, Telegram e newsletter leggono lo stesso testo.
+  const newsletterContent = workoutContent.newsletter as Record<string, unknown> | undefined
+  if (newsletterContent) newsletterContent.intro = workoutContent.intro
+
+  // Validazione finale del contenuto per persistenza: sia AI che fallback
+  // devono passare validateContent prima di qualsiasi scrittura. Se il
+  // fallback non è valido, errore e nessuna scrittura.
+  const finalValidationError = validateContent(workoutContent, skeleton)
+  if (finalValidationError) {
+    throw new Error(`Contenuto finale non valido prima della persistenza: ${finalValidationError}`)
+  }
 
   const { data, error } = await supabaseClient
     .from('team_workouts')
@@ -657,10 +863,13 @@ export async function handleGenerate(
       telegram_message_ids: [],
       content: workoutContent,
       images: [],
-      ai_prompt_used: `periodization=${skeleton.macroPhase}/meso${skeleton.weekInMeso}/recovery=${skeleton.isRecovery}; llm=${useAI ? llmResult!.model : `none (${llmResult?.kind ?? 'config-missing'})`}`,
+      ai_prompt_used: `periodization=${skeleton.macroPhase}/meso${skeleton.weekInMeso}/recovery=${skeleton.isRecovery}; llm=${useAI ? llmResult!.model : `none (${llmResult?.kind ?? 'config-missing'})`}; numerical=${numericalIssues.length === 0 ? 'ok' : `${numericalIssues.length}-issues`}`,
       sources: [
         'Periodizzazione a regole: macro-fase stagionale + mesociclo 4 settimane',
-        useAI ? `Rendering LLM: ${llmResult!.model}` : `Rendering statico di fallback (causa: ${llmResult?.kind ?? 'config-missing'})`,
+        useAI
+          ? `Rendering LLM: ${llmResult!.model}`
+          : `Rendering statico di fallback (causa: ${llmResult?.kind ?? 'config-missing'}${llmResult && 'status' in llmResult && llmResult.status != null ? `; HTTP ${llmResult.status}` : ''}${llmResult && 'message' in llmResult && llmResult.message ? `; ${String(llmResult.message).slice(0, 300)}` : ''})`,
+        `Validazione numerica prima del rendering: ${numericalIssues.length === 0 ? 'OK' : `${numericalIssues.length} anomalie (${numericalIssues.map((issue) => issue.code).join(', ')})`}`,
       ],
     }, { onConflict: 'team_id,year,week_number' })
     .select()
@@ -685,6 +894,13 @@ if (import.meta.main) {
       })
     }
 
+      let action: string | undefined
+      let year: number | undefined
+      let week_number: number | undefined
+      let workout_id: string | undefined
+      let chat_id: string | undefined
+      let test_email: string | undefined
+
     try {
       const supabaseClient = createClient(
         Deno.env.get('SUPABASE_URL') ?? '',
@@ -694,10 +910,10 @@ if (import.meta.main) {
 
       await requireMttAdmin(supabaseClient, req)
 
-      const { action, year, week_number, workout_id, chat_id, test_email } = await req.json()
+      ;({ action, year, week_number, workout_id, chat_id, test_email } = await req.json())
 
       if (action === 'generate') {
-        const { data } = await handleGenerate(supabaseClient, year, week_number)
+        const { data } = await handleGenerate(supabaseClient, year!, week_number!)
         return new Response(JSON.stringify({ success: true, workout: data }), {
           headers: { ...headers, 'Content-Type': 'application/json' },
         })
@@ -737,24 +953,71 @@ if (import.meta.main) {
 
       const messageIds: number[] = []
       const content = workout.content
+      const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+
+      // Gli ID vengono salvati dopo ogni messaggio: se l'invio si interrompe (429,
+      // timeout, errore di rete) i messaggi già consegnati restano noti e non
+      // devono essere reinviati.
+      const persistMessageIds = async () => {
+        const { error } = await supabaseClient
+          .from('team_workouts')
+          .update({ telegram_message_ids: messageIds })
+          .eq('id', workout_id)
+        if (error) throw error
+      }
 
       const sendMsg = async (text: string) => {
-        const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: chatId,
-            text,
-            parse_mode: 'Markdown',
-            disable_web_page_preview: true
+        for (let attempt = 1; attempt <= TELEGRAM_MAX_SEND_ATTEMPTS; attempt++) {
+          if (messageIds.length > 0 || attempt > 1) await sleep(TELEGRAM_SEND_INTERVAL_MS)
+          const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: chatId,
+              text,
+              parse_mode: 'Markdown',
+              disable_web_page_preview: true
+            })
           })
-        })
-        const data = await res.json()
-        if (!res.ok || !data.ok) {
+          const data = await res.json().catch(() => ({}))
+          if (res.ok && data.ok && typeof data.result?.message_id === 'number') {
+            messageIds.push(data.result.message_id)
+            await persistMessageIds()
+            return data
+          }
+          const rawRetryAfter = typeof data?.parameters?.retry_after === 'number'
+            ? data.parameters.retry_after
+            : Number(res.headers.get('Retry-After'))
+          const retryAfterSeconds = Number.isFinite(rawRetryAfter) ? rawRetryAfter : null
+          const delay = telegramRetryDelayMs(res.status, retryAfterSeconds, attempt)
+          if (delay !== null && attempt < TELEGRAM_MAX_SEND_ATTEMPTS) {
+            await sleep(delay)
+            continue
+          }
           throw new Error(data.description || `Errore Telegram (${res.status})`)
         }
-        messageIds.push(data.result.message_id)
-        return data
+        throw new Error('Invio Telegram non riuscito dopo tutti i tentativi')
+      }
+
+      // Costruisce i messaggi Telegram per un singolo giorno: avviso di scelta
+      // una sola volta per gruppo di alternative, poi un messaggio per blocco.
+      function buildTelegramDayMessages(
+        todays: Array<{ block: RenderBlock; discipline: Discipline }>,
+      ): string[] {
+        const messages: string[] = []
+        const seenGroups = new Set<string>()
+        for (const { block, discipline } of todays) {
+          if (block.choiceGroup && !seenGroups.has(block.choiceGroup)) {
+            const groupBlocks = todays.filter(({ block: b }) => b.choiceGroup === block.choiceGroup)
+            if (groupBlocks.length > 1) {
+              messages.push(CHOICE_GROUP_MESSAGE)
+              seenGroups.add(block.choiceGroup)
+            }
+          }
+          messages.push(renderBlockMessage(block, discipline, false))
+          if (block.brickRun) messages.push(renderBrickMessage(block))
+        }
+        return messages
       }
 
       try {
@@ -780,9 +1043,8 @@ if (import.meta.main) {
             const todays = allBlocks.filter(({ block }) => block.day === day)
             if (!todays.length) continue
             await sendMsg(`*📅 ${day.toUpperCase()}*\n\n`)
-            for (const { block, discipline } of todays) {
-              await sendMsg(renderBlockMessage(block, discipline, false))
-              if (block.brickRun) await sendMsg(renderBrickMessage(block))
+            for (const msg of buildTelegramDayMessages(todays)) {
+              await sendMsg(msg)
             }
           }
         } else {
@@ -792,7 +1054,15 @@ if (import.meta.main) {
             if (!blocks.length) continue
             const meta = DISCIPLINE_META[d]
             await sendMsg(`*${meta.emoji} ${meta.label.toUpperCase()}*\n\n`)
+            const seenGroups = new Set<string>()
             for (const { block } of blocks) {
+              if (block.choiceGroup && !seenGroups.has(block.choiceGroup)) {
+                const groupBlocks = blocks.filter(({ block: b }) => b.choiceGroup === block.choiceGroup)
+                if (groupBlocks.length > 1) {
+                  await sendMsg(CHOICE_GROUP_MESSAGE)
+                  seenGroups.add(block.choiceGroup)
+                }
+              }
               await sendMsg(renderBlockMessage(block, d, true))
               if (block.brickRun) await sendMsg(renderBrickMessage(block))
             }
@@ -803,9 +1073,10 @@ if (import.meta.main) {
         tips += `*FTP:* ${content.adaptation_tips.ftp}\n\n`
         tips += `*VO2max:* ${content.adaptation_tips.vo2max}\n\n`
         tips += `*Andature/Velocita:* ${content.adaptation_tips.pace}\n\n`
-        const strengthTips = content.tips_by_discipline?.strength
-        if (Array.isArray(strengthTips) && strengthTips.length) {
-          tips += `*Forza:* ${strengthTips.join(' · ')}\n\n`
+        for (const d of DISCIPLINES) {
+          const list = content.tips_by_discipline?.[d]
+          if (!Array.isArray(list) || !list.length) continue
+          tips += `*${DISCIPLINE_META[d].label}:* ${list.join(' · ')}\n\n`
         }
         tips += `_${content.notes}_`
         await sendMsg(tips)
@@ -834,7 +1105,8 @@ if (import.meta.main) {
         try {
           newsletter = await dispatchNewsletter(supabaseClient, workout, null)
         } catch (e) {
-          newsletter = { error: e instanceof Error ? e.message : String(e) }
+          console.error(e)
+          newsletter = { error: 'Errore invio newsletter' }
         }
       }
 
@@ -874,7 +1146,30 @@ if (import.meta.main) {
 
     throw new Error('Azione non supportata')
   } catch (error: any) {
-    return new Response(JSON.stringify({ error: error.message }), {
+    // Notifica di errore su Telegram (best-effort, non blocca la risposta)
+    try {
+      const token = Deno.env.get('TELEGRAM_BOT_TOKEN')
+      const chatId = '8167454134' // chat personale di Stefano Bonfanti
+      if (token && chatId) {
+        const actionName = typeof action === 'string' ? action : 'sconosciuta'
+        const yearInfo = typeof year === 'number' ? ` (${year})` : ''
+        const weekInfo = typeof week_number === 'number' ? ` settimana ${week_number}` : ''
+        await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: `⚠️ *Errore Edge Function mtt-weekly-workouts*\nAzione: \`${actionName}\`${weekInfo}${yearInfo}\nErrore: ${error.message || String(error)}`,
+            parse_mode: 'Markdown',
+            disable_web_page_preview: true,
+          }),
+        })
+      }
+    } catch {
+      // non bloccare se nemmeno la notifica Telegram riesce
+    }
+    console.error(error)
+    return new Response(JSON.stringify({ error: 'Errore interno' }), {
       headers: { ...headers, 'Content-Type': 'application/json' },
       status: 400,
     })
