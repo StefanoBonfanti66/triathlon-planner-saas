@@ -3,5 +3,5 @@
   "updated_at": "2026-12-22",
   "state": "active",
   "phase": "Manutenzione",
-  "next_action": "Fix catch-up cron e generazione sganciata implementato in locale sul branch fix/mtt-telegram-retry-freshness (73/73 + 9/9 test PASS), non deployato. Richiedere conferma per applicare L3 + deploy Edge + smoke test; W52 assente in DB da creare/inviare solo con conferma esplicita."
+  "next_action": "Fix catch-up cron, preparazione settimana successiva sganciata e notifiche stato rilasciati in produzione: L3 applicata, Edge v93 deployata, smoke test verde, PR #19 mergeata su origin/main (365de6a6). W52/2026 generata come draft senza invio (4d1377cf): rivedere e approvare/inviare su richiesta esplicita di Stefano."
 }

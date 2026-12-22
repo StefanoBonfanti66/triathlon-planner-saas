@@ -579,3 +579,16 @@ L'utente ha fornito l'export Telegram `/home/sbonfanti/Scaricati/Telegram Deskto
 - Test: `app/tests/workflow-freshness.test.js` **73/73 PASS**, `app/tests/workflow-integration.test.js` **9/9 PASS** (inclusi i casi reali 13/12→14/12 e 20/12); YAML e JS embedding validati (`yaml.safe_load` + `node --check`).
 - **Non eseguiti**: deploy, applicazione L3, invii, generazione W52. W52 resta da creare/inviare con decisione esplicita (opzione B).
 
+## Sessione 22 dicembre — rilascio fix in produzione e bozza W52
+- Su conferma esplicita di Stefano («ok allora facciamo questo fix» + approvazioni puntuali per deploy `--yes`, secret e push del branch feature) è stato eseguito l'intero rilascio secondo la checklist in testata al workflow.
+- **Verifica browser/admin**: la pagina Admin «ALLENAMENTI MTT» mostra solo gli stati `draft/approved/scheduled/error` (`getWorkoutDrafts()` in `app/src/lib/mttWorkouts.ts`); i workout `sent` si vedono nella pagina «Allenamenti MTT». Console pulita, nessun errore sulle query `team_workouts`. W49 (`36e2b395`) è `draft` mai inviata (archiviata il 5/12), W50 (`091bf864`) `sent` 6/12, W51 (`c4f4aa33`) `sent` manualmente il 21/12.
+- **Pre-flight**: `deno check index.ts` OK; `deno test --allow-all --no-check` 79/79 PASS; unitari 73/73 + integrazione 9/9 PASS.
+- **Migration L3 applicata** (`tools/migrations/2026-12-21_mtt_team_workouts_retry.sql`): corretti `dell\'ultimo` → `dell''ultimo` e aggiunto drop idempotente del vincolo legacy `team_workouts_status_check` (che respingeva `'sending'`). Verificate colonne `retry_count/last_error/last_attempt_at`, vincoli `team_workouts_retry_count_range` e `team_workouts_status_valid`, indice `idx_team_workouts_retry`; riesecuzione idempotente OK.
+- **Edge `mtt-weekly-workouts` v93** deployata (`--no-verify-jwt`, `verify_jwt:false`); sorgente remota scaricata e comparata 4/4 identica al locale.
+- **Secret GitHub**: `TELEGRAM_CHAT_ID=8167454134` (chat personale Stefano, bot `@zbn_ops_bot`); presenti anche `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `TELEGRAM_BOT_TOKEN`.
+- **Commit e push**: `97a52c6` su `origin/fix/mtt-telegram-retry-freshness` (7 file, +314/-59), solo branch feature.
+- **Smoke test** (dispatch su `fix/mtt-telegram-retry-freshness`, run `51041196517`, job `157589917318`): verde, Node v22.24.0, 73/73 + 9/9 test PASS, target W52/2026 senza record → notifica Telegram «Nessun allenamento per settimana 52/2026» inviata senza errori; nessun invio né modifica DB (dispatch: `autoApprove=false`, niente `prepareNextWeek`).
+- **Merge**: PR #19 mergeata su `origin/main` (merge commit `365de6a6`, 11:07Z), tutti i check verdi (CodeQL, Vercel, test). Rollback: revert merge + blocco DOWN della migration L3.
+- **W52/2026 generata come draft senza invio** (scelta esplicita dell'utente): id `4d1377cf-a86f-4ab4-adf0-c83fb6663516`, `status=draft`, `generated_by=rules`, `sent_at=null`, via `action=generate` sulla Edge v93. Resta da rivedere e approvare/inviare su richiesta.
+- Nota operativa: Management API non espone un endpoint per invocare Edge Functions; per l'invoke è stato usato `https://bwzzvdwiimvdwkiytknc.supabase.co/functions/v1/mtt-weekly-workouts` con `service_role` legacy ottenuto da `GET /v1/projects/{ref}/api-keys`. La colonna settimana in `team_workouts` è `week_number` (non `week`).
+
