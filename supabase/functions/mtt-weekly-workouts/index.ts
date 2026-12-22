@@ -15,7 +15,6 @@ import {
 } from './newsletter.ts'
 
 const MTT_ADMIN_EMAILS = ['sbonfanti@hotmail.com', 'bonfantistefano4@gmail.com']
-const MTT_FALLBACK_CHAT_ID = '-5117971075'
 const CHOICE_GROUP_MESSAGE = '*Scegli una sola opzione per questo giorno: gruppo con Simone oppure una delle due alternative autonome.*\n\n'
 // Telegram consiglia al massimo ~20 messaggi/minuto per chat di gruppo.
 const TELEGRAM_SEND_INTERVAL_MS = 3100
@@ -26,6 +25,13 @@ export function telegramRetryDelayMs(status: number, retryAfterSeconds: number |
   if (status !== 429 && status < 500) return null
   if (retryAfterSeconds !== null && retryAfterSeconds > 0) return (retryAfterSeconds + 1) * 1000
   return 2 ** attempt * 1000
+}
+
+/** Sanitizza messaggi di errore per i log: troncamento e mascheramento di stringhe lunghe. */
+function sanitizeErrorLocal(err: any): string {
+  if (!err) return 'errore sconosciuto'
+  const msg = String(err?.message ?? err)
+  return msg.replace(/[A-Za-z0-9_\-]{20,}/g, '[TOKEN_REDACTED]').slice(0, 300)
 }
 
 const DISCIPLINES: Discipline[] = ['swim', 'bike', 'run', 'strength']
@@ -930,8 +936,8 @@ if (import.meta.main) {
       if (wError) throw wError
       if (!workout) throw new Error('Allenamento non trovato')
       if (workout.status === 'sent') throw new Error('Allenamento gia inviato')
-      if (workout.status !== 'approved' && workout.status !== 'scheduled') {
-        throw new Error('Solo gli allenamenti approvati possono essere inviati')
+      if (!['approved', 'scheduled', 'sending'].includes(workout.status)) {
+        throw new Error('Solo gli allenamenti approvati, schedulati o in invio possono essere inviati')
       }
 
       const { data: team, error: teamError } = await supabaseClient
@@ -946,12 +952,15 @@ if (import.meta.main) {
         ? chat_id.trim()
         : null
 
-      const chatId = overrideChatId || team?.telegram_chat_id || MTT_FALLBACK_CHAT_ID
+      const chatId = overrideChatId || team?.telegram_chat_id
+
+      if (!chatId) throw new Error('chat_id non configurato per il team')
+
       const token = Deno.env.get('TELEGRAM_BOT_TOKEN')
 
       if (!token) throw new Error('TELEGRAM_BOT_TOKEN non configurato')
 
-      const messageIds: number[] = []
+      const messageIds: number[] = [...(workout.telegram_message_ids ?? [])]
       const content = workout.content
       const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -1083,34 +1092,62 @@ if (import.meta.main) {
       } catch (sendError) {
         await supabaseClient
           .from('team_workouts')
-          .update({ status: 'error' })
+          .update({
+            status: 'error',
+            last_error: sanitizeErrorLocal(sendError),
+            last_attempt_at: new Date().toISOString(),
+          })
           .eq('id', workout_id)
         throw sendError
       }
 
-      const { error: updateError } = await supabaseClient
+      // Finalizzazione Telegram: status='sending' (in attesa newsletter), nessun sent_at ancora
+      const { data: updatedRows, error: updateError } = await supabaseClient
         .from('team_workouts')
         .update({
-          status: 'sent',
-          sent_at: new Date().toISOString(),
+          status: 'sending',
+          retry_count: 0,
+          last_error: null,
+          last_attempt_at: new Date().toISOString(),
           telegram_message_ids: messageIds
         })
         .eq('id', workout_id)
+        .eq('status', 'sending')
+        .select()
 
       if (updateError) throw updateError
+      if (!updatedRows || updatedRows.length === 0) {
+        throw new Error('Finalizzazione fallita: workout non in stato sending (già elaborato da un\'altra run)')
+      }
 
-      // Newsletter best-effort: se fallisce non invalida l'invio Telegram
-      let newsletter: Record<string, unknown> | null = null
+      // Newsletter: se fallisce, non impostare sent_at e restituire errore per retry separato
+      let newsletterError: string | null = null
       if (workout.content?.newsletter && !workout.newsletter_sent_at) {
         try {
-          newsletter = await dispatchNewsletter(supabaseClient, workout, null)
+          await dispatchNewsletter(supabaseClient, workout, null)
         } catch (e) {
           console.error(e)
-          newsletter = { error: 'Errore invio newsletter' }
+          newsletterError = 'Errore invio newsletter'
         }
       }
 
-      return new Response(JSON.stringify({ success: true, message_count: messageIds.length, newsletter }), {
+      // Se newsletter OK (o non prevista), conferma invio completo con sent_at
+      if (!newsletterError) {
+        await supabaseClient
+          .from('team_workouts')
+          .update({
+            status: 'sent',
+            sent_at: new Date().toISOString(),
+          })
+          .eq('id', workout_id)
+          .eq('status', 'sending')
+      }
+
+      return new Response(JSON.stringify({ 
+        success: true, 
+        message_count: messageIds.length, 
+        newsletter_error: newsletterError 
+      }), {
         headers: { ...headers, 'Content-Type': 'application/json' },
       })
     }
@@ -1128,7 +1165,7 @@ if (import.meta.main) {
         .single()
       if (findError || !workout) throw new Error('Allenamento non trovato')
 
-      if (!['approved', 'sent'].includes(workout.status)) {
+      if (!['approved', 'sent', 'sending'].includes(workout.status)) {
         throw new Error('Approvare la settimana prima di inviare la newsletter')
       }
       if (!workout.content?.newsletter) {
@@ -1139,6 +1176,14 @@ if (import.meta.main) {
       }
 
       const result = await dispatchNewsletter(supabaseClient, workout, testEmail)
+      await supabaseClient
+        .from('team_workouts')
+        .update({
+          status: 'sent',
+          sent_at: new Date().toISOString(),
+          newsletter_sent_at: new Date().toISOString(),
+        })
+        .eq('id', workout_id)
       return new Response(JSON.stringify({ success: true, ...result }), {
         headers: { ...headers, 'Content-Type': 'application/json' },
       })
@@ -1146,11 +1191,13 @@ if (import.meta.main) {
 
     throw new Error('Azione non supportata')
   } catch (error: any) {
-    // Notifica di errore su Telegram (best-effort, non blocca la risposta)
+    // Notifica di errore su Telegram (best-effort, non blocca la risposta).
+    // La chat di destinazione deve essere configurata come secret dell'Edge Function
+    // (TELEGRAM_ERROR_CHAT_ID); nessun chat ID è hardcoded.
     try {
       const token = Deno.env.get('TELEGRAM_BOT_TOKEN')
-      const chatId = '8167454134' // chat personale di Stefano Bonfanti
-      if (token && chatId) {
+      const errorChatId = Deno.env.get('TELEGRAM_ERROR_CHAT_ID')
+      if (token && errorChatId) {
         const actionName = typeof action === 'string' ? action : 'sconosciuta'
         const yearInfo = typeof year === 'number' ? ` (${year})` : ''
         const weekInfo = typeof week_number === 'number' ? ` settimana ${week_number}` : ''
@@ -1158,8 +1205,8 @@ if (import.meta.main) {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            chat_id: chatId,
-            text: `⚠️ *Errore Edge Function mtt-weekly-workouts*\nAzione: \`${actionName}\`${weekInfo}${yearInfo}\nErrore: ${error.message || String(error)}`,
+            chat_id: errorChatId,
+            text: `⚠️ *Errore Edge Function mtt-weekly-workouts*\nAzione: \`${actionName}\`${weekInfo}${yearInfo}\nErrore: ${sanitizeErrorLocal(error)}`,
             parse_mode: 'Markdown',
             disable_web_page_preview: true,
           }),
@@ -1168,7 +1215,7 @@ if (import.meta.main) {
     } catch {
       // non bloccare se nemmeno la notifica Telegram riesce
     }
-    console.error(error)
+    console.error(sanitizeErrorLocal(error))
     return new Response(JSON.stringify({ error: 'Errore interno' }), {
       headers: { ...headers, 'Content-Type': 'application/json' },
       status: 400,

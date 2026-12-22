@@ -563,3 +563,19 @@ L'utente ha fornito l'export Telegram `/home/sbonfanti/Scaricati/Telegram Deskto
 - Nota operativa: Management API richiede body `{"query":"..."}` (non `sql`); il campo `telegram_message_ids` è jsonb → usare `jsonb_array_length`. L'azione `send` invia anche la newsletter: non serve un secondo invoke.
 - La W48 inviata è AI e in formato relativo (FTP/CSS/T, zone %FTP, RPE come fallback, luglio 2026). Essendo settimana di scarico non contiene l'extra nuoto 2.200 m del documento di esempio: quel documento resta un esempio di metodo, non il record DB.
 - Working tree pulito dopo i commit; nessun push effettuato (non richiesto). Nessun'altra operazione di produzione autorizzata.
+
+## Sessione 22 dicembre — diagnosi mancato invio domenicale e fix locale (nessun deploy/DB)
+
+### Diagnosi (evidenze da Actions + DB di produzione, sola lettura)
+- **6/12**: cron ritardato (14:00Z → 21:36Z), guardia superata → W50 auto-approvata e inviata (21:37Z, 24 msg TG + newsletter), W51 generata draft 21:38Z.
+- **13/12**: i due cron sono partiti con ~15h di ritardo, **lunedì 14/12 alle 04:46Z e 05:24Z** (05:46/06:24 CET); la guardia `romeHour < 16` li ha fatti uscire con `It's 5:00 in Rome — waiting for the 16:00 run` → **nessun invio W51, nessuna generazione W52** (run verdi, silenziosi). W51 è stata poi approvata e inviata **manualmente lunedì 21/12 13:24–13:26Z** (24 msg TG + newsletter, `generated_by=rules`, `llm=none (validation-failed)`).
+- **20/12**: cron ritardato (14:00Z → 18:06Z e 18:59Z), guardia superata, ma target = **W52/2026** (settimana del lunedì successivo): `No approved workouts to send` perché **W52 non esiste in DB**; non essendoci invii, il workflow non ha nemmeno generato W53.
+- Causa doppia: (1) guardia DST che confonde un cron in ritardo con uno anticipato; (2) generazione della settimana successiva vincolata a `approved.length > 0`, quindi una domenica saltata spezza la catena.
+- Il branch `fix/mtt-telegram-retry-freshness` non risolveva nessuno dei due punti (stessa guardia `romeH < 16`, stesso target `now+1`).
+
+### Fix implementato in locale (4 file, non deployato)
+- `app/lib/mtt-weekly-send.js`: nuove funzioni pure `scheduledRunDecision(now)` (confronta `now` con le finestre cron domenicali 14:00/15:00 UTC, distingue skip DST, finestra attiva e catch-up in ritardo) e `shouldPrepareNextWeek(isScheduled, freshnessOk)`.
+- `.github/workflows/mtt-weekly-workouts.yml`: usa `scheduledRunDecision` al posto di `romeHour < 16`; estrae `prepareNextWeek(target)` e la invoca su **ogni** uscita della run schedulata tramite `finish()` (sganciata dall'invio); notifiche Telegram esplicite su «nessun record» e «nessun workout approvato» (prima silenziosi); `node-version` 20 → 22 (il caricamento `require('./lib/mtt-weekly-send.js')` in `package.json` con `type: module` richiede Node ≥22 per `require(esm)`).
+- Test: `app/tests/workflow-freshness.test.js` **73/73 PASS**, `app/tests/workflow-integration.test.js` **9/9 PASS** (inclusi i casi reali 13/12→14/12 e 20/12); YAML e JS embedding validati (`yaml.safe_load` + `node --check`).
+- **Non eseguiti**: deploy, applicazione L3, invii, generazione W52. W52 resta da creare/inviare con decisione esplicita (opzione B).
+
