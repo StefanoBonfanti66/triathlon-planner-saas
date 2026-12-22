@@ -592,3 +592,10 @@ L'utente ha fornito l'export Telegram `/home/sbonfanti/Scaricati/Telegram Deskto
 - **W52/2026 generata come draft senza invio** (scelta esplicita dell'utente): id `4d1377cf-a86f-4ab4-adf0-c83fb6663516`, `status=draft`, `generated_by=rules`, `sent_at=null`, via `action=generate` sulla Edge v93. Resta da rivedere e approvare/inviare su richiesta.
 - Nota operativa: Management API non espone un endpoint per invocare Edge Functions; per l'invoke è stato usato `https://bwzzvdwiimvdwkiytknc.supabase.co/functions/v1/mtt-weekly-workouts` con `service_role` legacy ottenuto da `GET /v1/projects/{ref}/api-keys`. La colonna settimana in `team_workouts` è `week_number` (non `week`).
 
+## Sessione 22 dicembre — decisione W52/W53 e bozza W1/2027
+
+- **Decisione utente**: W52/2026 (bozza `4d1377cf-a86f-4ab4-adf0-c83fb6663516`, `status=draft`) **non inviata** — gli atleti stanno già svolgendo W51 (inviata manualmente il 21/12). W53/2026 (28 dic–3 gen) **saltata**: nessuna generazione, nessun invio. Ripartenza da **W1/2027 (4–10 gen)**.
+- **Bozza W1/2027**: generata come `draft` senza invio, per approvazione esplicita di Stefano entro domenica 3 gennaio 2027. Il workflow auto-approva solo draft con `numerical=ok`; se W1/2027 non viene approvata esplicitamente, il cron di domenica 3 gennaio **non invierà nulla né genererà W2/2027**.
+- Documenti aggiornati: `docs/project/project-status.json` e questa sezione.
+- **Bozza W1/2027 generata** (id `b958c679-fb50-4a38-91b2-d7f0faddfaf8`, `status=draft`, `year=2027`, `week_number=1`, `generated_by=ai`, `numerical=ok`) via `action=generate` sulla Edge v93, senza invio Telegram né newsletter. Contenuto: 3 obbligatorie (martedì corsa fondo, sabato bici Z2, mercoledì nuoto tecnica+aerobico + giovedì coach Simone), 2 forza (lunedì corpo libero A, venerdì circuito B), domenica corsa lunga facoltativa. Intro e note del mesociclo Base (sett. 1/4). Resta da approvare/inviare entro domenica 3/1/2027 su richiesta esplicita di Stefano.
+
