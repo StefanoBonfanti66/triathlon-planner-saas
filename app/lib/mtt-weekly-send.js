@@ -32,6 +32,63 @@ export function romeHour(date) {
 }
 
 /**
+ * Decisione per le run schedulate (cron domenicali 14:00 e 15:00 UTC).
+ *
+ * La sola guardia `romeHour < 16` confonde un run in ritardo con un run
+ * anticipato: se GitHub esegue il cron con molte ore di ritardo (es. lunedì
+ * alle 05:00 CET), l'orario romano è < 16 e il run esce senza inviare nulla.
+ *
+ * Si confronta invece `now` con le due finestre cron della domenica:
+ * - prima delle 14:00 UTC di domenica -> troppo presto, salta;
+ * - tra 14:00 e 15:00 UTC con ora di Roma < 16 -> prima cron DST (inverno),
+ *   in attesa della seconda;
+ * - dalle 15:00 UTC in poi (compresi run in ritardo di ore o al lunedì) ->
+ *   esegue come catch-up.
+ */
+export function scheduledRunDecision(now) {
+  const day = now.getUTCDay(); // 0=Dom … 6=Sab
+  const sundayMidnightUtc = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate() - day
+  );
+  const firstSlot = new Date(sundayMidnightUtc + 14 * 3600000);
+  const secondSlot = new Date(sundayMidnightUtc + 15 * 3600000);
+  const h = romeHour(now);
+
+  if (now < firstSlot) {
+    return {
+      run: false,
+      delayed: false,
+      reason: `It's ${h}:00 in Rome — prima della finestra cron delle 14:00 UTC`,
+    };
+  }
+  if (now < secondSlot && h < 16) {
+    return {
+      run: false,
+      delayed: false,
+      reason: `It's ${h}:00 in Rome — prima cron DST, in attesa della seconda`,
+    };
+  }
+  const delayed = now.getTime() - firstSlot.getTime() > 2 * 3600000;
+  return {
+    run: true,
+    delayed,
+    reason: delayed
+      ? `Run schedulata in ritardo (catch-up): ${h}:00 in Rome, oltre le 14:00 UTC di domenica`
+      : `Finestra cron attiva: ${h}:00 in Rome`,
+  };
+}
+
+/**
+ * La preparazione della settimana successiva non dipende dall'esito dell'invio:
+ * una run senza record da inviare non deve interrompere la catena settimanale.
+ */
+export function shouldPrepareNextWeek(isScheduled, freshnessOk) {
+  return Boolean(isScheduled && freshnessOk);
+}
+
+/**
  * Guardia freschezza: accetta solo target >= now in termini di (anno, settimana) ISO.
  * Mai settimane passate, indipendentemente dall'anno calendario.
  */

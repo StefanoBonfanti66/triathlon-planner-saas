@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-05",
+  "updated_at": "2026-12-22",
   "state": "active",
   "phase": "Manutenzione",
-  "next_action": "Attendere invio automatico W50 domani 6/12 alle 16:00 Europe/Rome (workflow su main con auto-approve + notifiche Telegram). Verificare consegna Telegram gruppo + newsletter. Preparare W51 se necessaria."
+  "next_action": "Fix catch-up cron e generazione sganciata implementato in locale sul branch fix/mtt-telegram-retry-freshness (73/73 + 9/9 test PASS), non deployato. Richiedere conferma per applicare L3 + deploy Edge + smoke test; W52 assente in DB da creare/inviare solo con conferma esplicita."
 }

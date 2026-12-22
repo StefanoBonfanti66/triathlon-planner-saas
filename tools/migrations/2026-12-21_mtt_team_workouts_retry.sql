@@ -49,7 +49,9 @@ ALTER TABLE public.team_workouts
 ALTER TABLE public.team_workouts
   ADD COLUMN IF NOT EXISTS last_attempt_at TIMESTAMPTZ;
 
--- CHECK stato valido (inclusa 'sending'), idempotente tramite DO/pg_constraint
+-- CHECK stato valido (inclusa 'sending'), idempotente tramite DO/pg_constraint.
+-- Rimuove il vincolo legacy 'team_workouts_status_check' (senza 'sending'),
+-- che altrimenti respingerebbe lo stato 'sending' richiesto dal claim atomico.
 DO $$
 BEGIN
   IF NOT EXISTS (
@@ -60,6 +62,13 @@ BEGIN
     ALTER TABLE public.team_workouts
       ADD CONSTRAINT team_workouts_status_valid
       CHECK (status IN ('draft', 'approved', 'scheduled', 'sending', 'sent', 'error'));
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'team_workouts_status_check'
+      AND conrelid = 'public.team_workouts'::regclass
+  ) THEN
+    ALTER TABLE public.team_workouts DROP CONSTRAINT team_workouts_status_check;
   END IF;
 END $$;
 
@@ -83,7 +92,7 @@ CREATE INDEX IF NOT EXISTS idx_team_workouts_retry
 
 COMMENT ON COLUMN public.team_workouts.retry_count IS 'Numero di tentativi di invio falliti (max 3).';
 COMMENT ON COLUMN public.team_workouts.last_error IS 'Ultimo errore di invio (sanitizzato, senza segreti).';
-COMMENT ON COLUMN public.team_workouts.last_attempt_at IS 'Timestamp dell\'ultimo tentativo di invio.';
+COMMENT ON COLUMN public.team_workouts.last_attempt_at IS 'Timestamp dell''ultimo tentativo di invio.';
 
 -- BACKFILL: assegna retry_count=0 ai record esistenti che non lo hanno (pre-L3)
 DO $$

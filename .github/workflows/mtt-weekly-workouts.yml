@@ -47,7 +47,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
           cache-dependency-path: app/package-lock.json
 
@@ -77,7 +77,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
           cache: npm
           cache-dependency-path: app/package-lock.json
 
@@ -108,6 +108,8 @@ jobs:
           const {
             getISOWeek,
             romeHour,
+            scheduledRunDecision,
+            shouldPrepareNextWeek,
             isFreshnessOk,
             shouldSkipSent,
             shouldRetryError,
@@ -192,17 +194,61 @@ jobs:
             }
           }
 
+          // Prepara la settimana successiva come draft (solo run programmata).
+          // Sganciata dall'esito dell'invio: anche un no-op non deve spezzare la catena.
+          async function prepareNextWeek(target) {
+            const nextMonday = new Date(target.getTime());
+            const targetDay = target.getUTCDay() || 7; // 1=Lun … 7=Dom
+            nextMonday.setUTCDate(target.getUTCDate() - (targetDay - 1) + 7);
+            const { isoYear: nextYear, isoWeek: nextWeekNumber } = getISOWeek(nextMonday);
+
+            const { data: existingNext } = await supabase
+              .from('team_workouts')
+              .select('id, status')
+              .eq('team_id', 'mtt')
+              .eq('year', nextYear)
+              .eq('week_number', nextWeekNumber);
+
+            if (!existingNext || existingNext.length === 0) {
+              const { error: genError } = await supabase.functions.invoke(
+                'mtt-weekly-workouts',
+                {
+                  body: {
+                    action: 'generate',
+                    year: nextYear,
+                    week_number: nextWeekNumber,
+                  },
+                }
+              );
+              if (genError) {
+                console.error('Generate next week error:', sanitizeError(genError));
+                process.exitCode = 1;
+                await sendTelegram(`❌ *Errore generazione settimana ${nextWeekNumber}/${nextYear}*\n${sanitizeError(genError)}`);
+              } else {
+                console.log(`Prepared next week ${nextWeekNumber}/${nextYear} as draft`);
+                await sendTelegram(`📅 *Settimana ${nextWeekNumber}/${nextYear} preparata*\nBozza generata come draft. Puoi modificarla dall'app prima di domenica.`);
+              }
+            } else {
+              console.log(
+                `Next week ${nextWeekNumber}/${nextYear} already exists (${existingNext.length} workout(s)) — generation skipped`
+              );
+            }
+          }
+
           async function sendApproved() {
             const now = new Date();
-
-            // Guardia DST: invia solo quando in Italia sono almeno le 16:00.
-            const romeH = romeHour(now);
-            if (process.env.GITHUB_EVENT === 'schedule' && romeH < 16) {
-              console.log(`It's ${romeH}:00 in Rome — waiting for the 16:00 run`);
-              return;
-            }
-
             const isScheduled = process.env.GITHUB_EVENT === 'schedule';
+
+            // Guardia DST + catch-up: i cron di GitHub possono partire con ore di
+            // ritardo. Un ritardo non va trattato come "troppo presto".
+            if (isScheduled) {
+              const decision = scheduledRunDecision(now);
+              if (!decision.run) {
+                console.log(decision.reason);
+                return;
+              }
+              if (decision.delayed) console.log(decision.reason);
+            }
 
             // Calcolo ISO 8601 della settimana (allineato al frontend e a periodization.ts)
             // Anno ISO e settimana sono vincolati: mai anno calendario.
@@ -211,10 +257,19 @@ jobs:
 
             const { isoYear: targetYear, isoWeek: weekNumber } = getISOWeek(target);
             const { isoYear: nowYear, isoWeek: nowWeek } = getISOWeek(now);
+            const freshnessOk = isFreshnessOk(target, now);
+
+            // Esegue la preparazione della settimana successiva su ogni uscita
+            // della run schedulata, anche quando non è stato inviato nulla.
+            const finish = async () => {
+              if (shouldPrepareNextWeek(isScheduled, freshnessOk)) {
+                await prepareNextWeek(target);
+              }
+            };
 
             // Finestra di freschezza: accetta solo target >= now in (anno, settimana) ISO.
             // Mai settimane passate, nemmeno se l'anno calendario è uguale.
-            if (targetYear < nowYear || (targetYear === nowYear && weekNumber < nowWeek)) {
+            if (!freshnessOk) {
               console.log(
                 `Settimana target ${weekNumber}/${targetYear} è passata (ora: ${nowWeek}/${nowYear}). Salto.`
               );
@@ -243,7 +298,8 @@ jobs:
 
             if (!workouts || workouts.length === 0) {
               console.log(`Nessun record per settimana ${weekNumber}/${targetYear}`);
-              return;
+              await sendTelegram(`⚠️ *Nessun allenamento per settimana ${weekNumber}/${targetYear}*\nNessun record in DB: controllare la generazione della bozza.`);
+              return finish();
             }
 
             // ---------- 0. Recupero sending stantio (timeout 30 min, anche last_attempt_at null) ----------
@@ -313,7 +369,8 @@ jobs:
             // ---------- 3. Un solo candidato per settimana, claim atomico ----------
             if (approved.length === 0) {
               console.log('Nessun workout approvato da inviare');
-              return;
+              await sendTelegram(`⚠️ *Nessun workout approvato per settimana ${weekNumber}/${targetYear}*\nNessun invio Telegram/newsletter: approvare una bozza validata o verificare la generazione.`);
+              return finish();
             }
 
             // Prende il primo candidato approvato (un solo invio per settimana)
@@ -322,7 +379,7 @@ jobs:
             // Idempotenza: se già inviato, salta silenziosamente
             if (shouldSkipSent(workout)) {
               console.log(`Workout ${workout.id} già inviato, salto.`);
-              return;
+              return finish();
             }
 
             // Claim atomico: passa da 'approved'/'scheduled' a 'sending' solo se lo status è ancora valido.
@@ -333,7 +390,7 @@ jobs:
             }, ['approved', 'scheduled']);
             if (!claim.ok || claim.rows === 0) {
               console.log(`Claim fallito per ${workout.id}, forse già preso da un'altra run. Salto.`);
-              return;
+              return finish();
             }
 
             const { data, error: sendError } = await supabase.functions.invoke('mtt-weekly-workouts', {
@@ -357,7 +414,7 @@ jobs:
               }
               process.exitCode = 1;
               await sendTelegram(`❌ *Errore invio settimana ${weekNumber}/${targetYear}*\n${workout.content?.title || workout.id}\nErrore: ${sanitized}`);
-              return;
+              return finish();
             }
 
             // Successo: verifica idempotenza su message_ids.
@@ -377,7 +434,7 @@ jobs:
               }
               process.exitCode = 1;
               await sendTelegram(`⚠️ *Invio parziale settimana ${weekNumber}/${targetYear}*\n${workout.content?.title || workout.id}\nNessun messaggio Telegram consegnato.`);
-              return;
+              return finish();
             }
 
             // Newsletter: errore separato, retry dedicato (non invalida Telegram già consegnato)
@@ -390,45 +447,8 @@ jobs:
               await sendTelegram(`✅ *Settimana ${weekNumber}/${targetYear} inviata*\n${workout.content?.title}\nTelegram + newsletter consegnati.`)
             }
 
-            // ---------- 4. Prepara settimana successiva come draft (solo run programmata) ----------
-            if (isScheduled) {
-              const nextMonday = new Date(target.getTime());
-              const targetDay = target.getUTCDay() || 7; // 1=Lun … 7=Dom
-              nextMonday.setUTCDate(target.getUTCDate() - (targetDay - 1) + 7);
-              const { isoYear: nextYear, isoWeek: nextWeekNumber } = getISOWeek(nextMonday);
-
-              const { data: existingNext } = await supabase
-                .from('team_workouts')
-                .select('id, status')
-                .eq('team_id', 'mtt')
-                .eq('year', nextYear)
-                .eq('week_number', nextWeekNumber);
-
-              if (!existingNext || existingNext.length === 0) {
-                const { error: genError } = await supabase.functions.invoke(
-                  'mtt-weekly-workouts',
-                  {
-                    body: {
-                      action: 'generate',
-                      year: nextYear,
-                      week_number: nextWeekNumber,
-                    },
-                  }
-                );
-                if (genError) {
-                  console.error('Generate next week error:', sanitizeError(genError));
-                  process.exitCode = 1;
-                  await sendTelegram(`❌ *Errore generazione settimana ${nextWeekNumber}/${nextYear}*\n${sanitizeError(genError)}`);
-                } else {
-                  console.log(`Prepared next week ${nextWeekNumber}/${nextYear} as draft`);
-                  await sendTelegram(`📅 *Settimana ${nextWeekNumber}/${nextYear} preparata*\nBozza generata come draft. Puoi modificarla dall'app prima di domenica.`);
-                }
-              } else {
-                console.log(
-                  `Next week ${nextWeekNumber}/${nextYear} already exists (${existingNext.length} workout(s)) — generation skipped`
-                );
-              }
-            }
+            // ---------- 4. Prepara settimana successiva (anche su no-op) ----------
+            await finish();
           }
 
           sendApproved();

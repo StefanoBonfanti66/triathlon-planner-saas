@@ -2,6 +2,8 @@ import assert from 'node:assert';
 import {
   getISOWeek,
   romeHour,
+  scheduledRunDecision,
+  shouldPrepareNextWeek,
   isFreshnessOk,
   shouldSkipSent,
   shouldRetryError,
@@ -655,6 +657,95 @@ tests.push({
     const msg = 'Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.xxxxx';
     const sanitized = sanitizeError(new Error(msg));
     assert.ok(!sanitized.includes('eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9'), 'token deve essere mascherato');
+  },
+});
+
+// --- Guardia DST anti-ritardo (catch-up su cron ritardati di GitHub Actions) ---
+
+tests.push({
+  name: 'Cron estate puntuale (14:00 UTC, 16:00 Roma) -> esegue, non ritardato',
+  fn: () => {
+    const d = new Date(Date.UTC(2026, 6, 12, 14, 0, 0)); // domenica 12 lug 2026
+    const decision = scheduledRunDecision(d);
+    assert.ok(decision.run);
+    assert.ok(!decision.delayed);
+  },
+});
+
+tests.push({
+  name: 'Cron inverno prima run (14:00 UTC, 15:00 Roma) -> salta, attende seconda',
+  fn: () => {
+    const d = new Date(Date.UTC(2026, 11, 13, 14, 0, 0)); // domenica 13 dic 2026
+    const decision = scheduledRunDecision(d);
+    assert.ok(!decision.run);
+  },
+});
+
+tests.push({
+  name: 'Cron inverno seconda run (15:00 UTC, 16:00 Roma) -> esegue, non ritardato',
+  fn: () => {
+    const d = new Date(Date.UTC(2026, 11, 13, 15, 0, 0));
+    const decision = scheduledRunDecision(d);
+    assert.ok(decision.run);
+    assert.ok(!decision.delayed);
+  },
+});
+
+tests.push({
+  name: 'Cron ritardato al lunedi 05:46 CET (caso 13/12) -> catch-up, NON salta',
+  fn: () => {
+    const d = new Date(Date.UTC(2026, 11, 14, 4, 46, 0)); // lunedi 14 dic 04:46 UTC = 05:46 CET
+    const decision = scheduledRunDecision(d);
+    assert.strictEqual(romeHour(d), 5);
+    assert.ok(decision.run, 'un ritardo di ~15h deve eseguire catch-up, non essere trattato come troppo presto');
+    assert.ok(decision.delayed);
+    // Target = now + 1 giorno = martedi 15/12 -> W51/2026 (settimana da inviare)
+    const target = new Date(d.getTime() + 86400000);
+    const { isoYear, isoWeek } = getISOWeek(target);
+    assert.strictEqual(isoYear, 2026);
+    assert.strictEqual(isoWeek, 51);
+    assert.ok(isFreshnessOk(target, d));
+  },
+});
+
+tests.push({
+  name: 'Cron ritardato domenica 19:06 CET (caso 20/12) -> catch-up',
+  fn: () => {
+    const d = new Date(Date.UTC(2026, 11, 20, 18, 6, 0)); // domenica 20 dic 18:06 UTC
+    const decision = scheduledRunDecision(d);
+    assert.ok(decision.run);
+    assert.ok(decision.delayed);
+  },
+});
+
+tests.push({
+  name: 'Trigger schedulato troppo presto (domenica 10:00 UTC) -> salta',
+  fn: () => {
+    const d = new Date(Date.UTC(2026, 11, 13, 10, 0, 0));
+    assert.ok(!scheduledRunDecision(d).run);
+  },
+});
+
+// --- Preparazione settimana successiva sganciata dall'invio ---
+
+tests.push({
+  name: 'Prepara settimana successiva: run schedulata valida anche senza invio',
+  fn: () => {
+    assert.ok(shouldPrepareNextWeek(true, true));
+  },
+});
+
+tests.push({
+  name: 'Prepara settimana successiva: dispatch manuale non genera',
+  fn: () => {
+    assert.ok(!shouldPrepareNextWeek(false, true));
+  },
+});
+
+tests.push({
+  name: 'Prepara settimana successiva: freschezza KO non genera',
+  fn: () => {
+    assert.ok(!shouldPrepareNextWeek(true, false));
   },
 });
 

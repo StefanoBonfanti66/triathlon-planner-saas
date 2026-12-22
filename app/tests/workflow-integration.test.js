@@ -2,6 +2,8 @@ import assert from 'node:assert';
 import {
   getISOWeek,
   romeHour,
+  scheduledRunDecision,
+  shouldPrepareNextWeek,
   isFreshnessOk,
   shouldSkipSent,
   shouldRetryError,
@@ -271,6 +273,66 @@ tests.push({
     const { shouldSkipSent } = await import('../lib/mtt-weekly-send.js');
     const w = { id: 'w-idem', status: 'sent', sent_at: '2026-12-01T16:00:00Z', telegram_message_ids: [10, 11, 12] };
     assert.ok(shouldSkipSent(w), 'Workout già inviato deve essere saltato');
+  },
+});
+
+// --- Test integrazione: catch-up e catena settimanale spezzata (casi 13/12 e 20/12) ---
+
+tests.push({
+  name: 'Integrazione: run 13/12 ritardata al lunedi -> catch-up W51, auto-approve e prepara W52',
+  async fn() {
+    const sb = makeSupabaseMock([
+      {
+        id: 'w51', status: 'draft', sent_at: null, telegram_message_ids: [],
+        retry_count: 0, last_error: null, last_attempt_at: null,
+        ai_prompt_used: 'periodization=base/meso3; numerical=ok', generated_by: 'rules',
+        content: { title: 'W51' },
+      },
+    ]);
+    const now = new Date(Date.UTC(2026, 11, 14, 4, 46, 0)); // lunedi 14/12 05:46 CET
+    const decision = scheduledRunDecision(now);
+    assert.ok(decision.run, 'il ritardo non deve bloccare la run');
+    assert.ok(decision.delayed);
+
+    const target = new Date(now.getTime() + 86400000); // martedi 15/12
+    const { isoYear, isoWeek } = getISOWeek(target);
+    assert.strictEqual(isoYear, 2026);
+    assert.strictEqual(isoWeek, 51);
+    assert.ok(isFreshnessOk(target, now));
+
+    const candidates = sb.getWorkouts().filter((w) => shouldAutoApprove(w, true));
+    assert.strictEqual(candidates.length, 1, 'W51 draft validato deve essere auto-approvato');
+    candidates[0].status = 'approved';
+
+    // Preparazione della settimana successiva (W52) sganciata dall'invio
+    assert.ok(shouldPrepareNextWeek(true, isFreshnessOk(target, now)));
+    const nextMonday = new Date(target.getTime());
+    const targetDay = nextMonday.getUTCDay() || 7;
+    nextMonday.setUTCDate(nextMonday.getUTCDate() - (targetDay - 1) + 7);
+    assert.strictEqual(getISOWeek(nextMonday).isoWeek, 52);
+  },
+});
+
+tests.push({
+  name: 'Integrazione: run 20/12 senza record W52 -> no-op notificato ma prepara W53',
+  async fn() {
+    const sb = makeSupabaseMock([]); // nessun record per W52
+    const now = new Date(Date.UTC(2026, 11, 20, 18, 6, 0)); // domenica 20/12 19:06 CET
+    const decision = scheduledRunDecision(now);
+    assert.ok(decision.run);
+
+    const target = new Date(now.getTime() + 86400000); // lunedi 21/12
+    const { isoYear, isoWeek } = getISOWeek(target);
+    assert.strictEqual(isoYear, 2026);
+    assert.strictEqual(isoWeek, 52);
+    assert.strictEqual(sb.getWorkouts().length, 0, 'nessun workout approvato da inviare');
+
+    // Anche con zero invii, la run schedulata prepara la settimana successiva
+    assert.ok(shouldPrepareNextWeek(true, isFreshnessOk(target, now)));
+    const nextMonday = new Date(target.getTime());
+    const targetDay = nextMonday.getUTCDay() || 7;
+    nextMonday.setUTCDate(nextMonday.getUTCDate() - (targetDay - 1) + 7);
+    assert.strictEqual(getISOWeek(nextMonday).isoWeek, 53);
   },
 });
 
