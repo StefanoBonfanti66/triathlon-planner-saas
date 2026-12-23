@@ -610,3 +610,5 @@ L'utente ha fornito l'export Telegram `/home/sbonfanti/Scaricati/Telegram Deskto
 - **Commit**: `71ff1d0` pushato su `origin/fix/mtt-telegram-retry-freshness` (3 file, +56/-74). Uso: `python3 mtt_api_scraper.py --year 2027` (o senza argomenti per anno corrente). Il workflow GitHub chiama senza argomenti → userà l'anno corrente di default (già corretto per il 2027).
 - Non pushato su `main`: attendere conferma esplicita per l'eventuale merge.
 
+- **Sessione 23 dicembre — gare 2027 deployate su Vercel**: `app/src/races_full.json` rigenerato con `parse_gare_file.py` da `gare_2026.txt` + `gare_2027.txt`: **580 gare totali, 16 rimosse, 85 gare del 2027** (formato DD-MM-YYYY). Committato e pushato su `main` (commit `bb1451a`, 1 file, +1655/-45). **Deploy su Vercel completato** (deployment `dpl_7hsGmow9kZ7ipUxtKExqngNpghrq`, `READY` in produzione su `https://triathlon-planner-saas.vercel.app`, build OK tsc + vite). Il frontend legge `app/src/races_full.json` direttamente dal bundle; Supabase `races` è solo override per `is_removed`/`status`.
+
