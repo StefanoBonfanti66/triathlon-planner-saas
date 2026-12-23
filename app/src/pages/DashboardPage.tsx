@@ -603,8 +603,10 @@ const DashboardPage: React.FC = () => {
         let matchesType = filterType === "Tutti";
         if (filterType === "Triathlon") matchesType = race.type === "Triathlon";
         else if (filterType === "Duathlon") matchesType = race.type === "Duathlon";
-        else if (filterType === "Winter") matchesType = race.type.includes("Winter");
+        else if (filterType === "Winter Triathlon") matchesType = race.type.includes("Winter");
         else if (filterType === "Cross") matchesType = race.type === "Cross";
+        else if (filterType === "Aquathlon") matchesType = race.type === "Aquathlon";
+        else if (filterType === "Swim Run") matchesType = race.type === "Swim Run";
         
         const [_, rm] = race.date.split("-"); // Il mese serve ancora per il filtro mese
         const matchesMonth = filterMonth === "Tutti" || rm === filterMonth;
@@ -707,7 +709,7 @@ const DashboardPage: React.FC = () => {
               <div>
                 <label className="text-[10px] font-black text-slate-600 uppercase tracking-widest block mb-2">Sport</label>
                 <div className="flex flex-wrap gap-2">
-                  {["Tutti", "Triathlon", "Duathlon", "Winter", "Cross"].map((t) => (
+                  {["Tutti", "Triathlon", "Duathlon", "Winter Triathlon", "Cross", "Aquathlon", "Swim Run"].map((t) => (
                     <button 
                       key={t} 
                       onClick={() => setFilterType(t)} 
