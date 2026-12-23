@@ -599,3 +599,14 @@ L'utente ha fornito l'export Telegram `/home/sbonfanti/Scaricati/Telegram Deskto
 - Documenti aggiornati: `docs/project/project-status.json` e questa sezione.
 - **Bozza W1/2027 generata** (id `b958c679-fb50-4a38-91b2-d7f0faddfaf8`, `status=draft`, `year=2027`, `week_number=1`, `generated_by=ai`, `numerical=ok`) via `action=generate` sulla Edge v93, senza invio Telegram né newsletter. Contenuto: 3 obbligatorie (martedì corsa fondo, sabato bici Z2, mercoledì nuoto tecnica+aerobico + giovedì coach Simone), 2 forza (lunedì corpo libero A, venerdì circuito B), domenica corsa lunga facoltativa. Intro e note del mesociclo Base (sett. 1/4). Resta da approvare/inviare entro domenica 3/1/2027 su richiesta esplicita di Stefano.
 
+## Sessione 23 dicembre — calendario gare FITRI 2027 parametrico
+
+- **Problema individuato**: `mtt_api_scraper.py` (workflow `.github/workflows/v16_deploy.yml`, "MTT SEASON UPDATE V5") aveva range date **hardcoded al 2026** (`2026-01-01` a `2026-12-31`, 4 trimestri), `OUTPUT_FILE = gare_2026.txt` hardcoded, e fallback data `2026-01-01` / `01-01-2026` hardcoded. In `parse_gare_file.py` la regex `r'\d{2}-\d{2}-2026'` accettava solo l'anno 2026.
+- **Conseguenza**: quando il calendario FITRI si ripopolerà per il 2027, lo scraper non scaricherebbe nulla del 2027.
+- **Fix applicato**:
+  - `mtt_api_scraper.py`: anno parametrico via argomento CLI `--year` / `-y` (default = anno corrente, oggi 2026); `OUTPUT_FILE = gare_{anno}.txt` dinamico; i 4 trimestri generati per l'anno scelto (`{anno}-01-01` … `{anno}-12-31`); fallback data coerente (`f'{anno}-01-01'` / `f"01-01-{anno}"`); `run_api_scraper(year=YEAR)` accetta il parametro.
+  - `parse_gare_file.py`: regex pulizia città `r'\d{2}-\d{2}-\d{4}'` (qualsiasi anno a 4 cifre).
+- **Test locali**: `py_compile` OK su entrambi i file; verifica `OUTPUT_FILE` con `--year 2027` → `gare_2027.txt`; default year = 2026; regex pulizia date 2026 (`15-03-2026` → `Milano`) e 2027 (`10-05-2027` → `Roma`). Nessuna chiamata HTTP all'API FITRI (verifica solo logica locale).
+- **Commit**: `71ff1d0` pushato su `origin/fix/mtt-telegram-retry-freshness` (3 file, +56/-74). Uso: `python3 mtt_api_scraper.py --year 2027` (o senza argomenti per anno corrente). Il workflow GitHub chiama senza argomenti → userà l'anno corrente di default (già corretto per il 2027).
+- Non pushato su `main`: attendere conferma esplicita per l'eventuale merge.
+

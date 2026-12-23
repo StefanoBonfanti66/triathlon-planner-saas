@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-22",
+  "updated_at": "2026-12-23T00:00:00+01:00",
   "state": "active",
   "phase": "Manutenzione",
-  "next_action": "Fix catch-up cron, preparazione settimana successiva sganciata e notifiche stato rilasciati in produzione: L3 applicata, Edge v93 deployata, smoke test verde, PR #19 mergeata su origin/main (365de6a6). Decisione utente 22/12: W52/2026 (bozza 4d1377cf, draft) NON inviata (atleti già su W51 inviata 21/12); W53/2026 saltata; bozza W1/2027 generata come draft senza invio (id b958c679-fb50-4a38-91b2-d7f0faddfaf8, status=draft, generated_by=ai, numerical=ok). Approvazione richiesta entro domenica 3/1/2027: il workflow auto-approva solo draft con numerical=ok, ma se W1/2027 non viene approvata esplicitamente, il cron del 3/1 non invierà nulla né genererà W2/2027."
+  "next_action": "Fix catch-up cron, preparazione settimana successiva sganciata e notifiche stato rilasciati in produzione: L3 applicata, Edge v93 deployata, smoke test verde, PR #19 mergeata su origin/main (365de6a6). Decisione utente 22/12: W52/2026 (bozza 4d1377cf, draft) NON inviata (atleti già su W51 inviata 21/12); W53/2026 saltata; bozza W1/2027 generata come draft senza invio (id b958c679-fb50-4a38-91b2-d7f0faddfaf8, status=draft, generated_by=ai, numerical=ok). Approvazione richiesta entro domenica 3/1/2027: il workflow auto-approva solo draft con numerical=ok, ma se W1/2027 non viene approvata esplicitamente, il cron del 3/1 non invierà nulla né genererà W2/2027. Calendario gare FITRI 2027: mtt_api_scraper.py e parse_gare_file.py resi parametrici per anno (--year/-y, default anno corrente), commit 71ff1d0 su origin/fix/mtt-telegram-retry-freshness, non ancora su main. W1/2027 da approvare/inviare entro 3/1/2027."
 }
