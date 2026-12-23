@@ -30,8 +30,8 @@ def parse_gare_file(file_path):
                 link = ""
 
             # PULIZIA CHIRURGICA CITTA'
-            # Rimuove date (DD-MM-YYYY) e prefissi
-            city = re.sub(r'\d{2}-\d{2}-2026', '', city)
+            # Rimuove date (DD-MM-YYYY, qualsiasi anno) e prefissi
+            city = re.sub(r'\d{2}-\d{2}-\d{4}', '', city)
             city = city.replace('dal', '').replace('al', '').strip()
             
             # AUTO-CORREZIONE ERRORI SCRAPING

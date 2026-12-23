@@ -2,8 +2,23 @@ import requests
 import json
 import calendar
 import time
+import sys
+from datetime import datetime
 
-OUTPUT_FILE = "gare_2026.txt"
+# Anno di default: corrente, overridabile via argomento CLI --year / -y
+DEFAULT_YEAR = datetime.now().year
+
+def parse_year_arg():
+    for i, arg in enumerate(sys.argv):
+        if arg in ("--year", "-y") and i + 1 < len(sys.argv):
+            try:
+                return int(sys.argv[i + 1])
+            except ValueError:
+                pass
+    return DEFAULT_YEAR
+
+YEAR = parse_year_arg()
+OUTPUT_FILE = f"gare_{YEAR}.txt"
 
 # Strapi ricappa pagination[limit] a 100: chiedere 500 non serve a nulla e senza
 # pagination[start] un trimestre con piu' di 100 eventi perderebbe quelli in coda.
@@ -38,17 +53,17 @@ def fetch_all_events(url, params_base):
         print(f"   ⚠️ Attesi {total} eventi, scaricati {len(events)}")
     return events
 
-def run_api_scraper():
-    print("🚀 SCRAPER API V4.4: ENHANCED LOCATION MAPPING")
+def run_api_scraper(year=YEAR):
+    print(f"🚀 SCRAPER API V4.4: ENHANCED LOCATION MAPPING (anno {year})")
     all_final_races = []
 
     url = "https://cms.myfitri.it/api/eventi"
 
     ranges = [
-        ("2026-01-01", "2026-03-31"),
-        ("2026-04-01", "2026-06-30"),
-        ("2026-07-01", "2026-09-30"),
-        ("2026-10-01", "2026-12-31")
+        (f"{year}-01-01", f"{year}-03-31"),
+        (f"{year}-04-01", f"{year}-06-30"),
+        (f"{year}-07-01", f"{year}-09-30"),
+        (f"{year}-10-01", f"{year}-12-31")
     ]
 
     for start_date, end_date in ranges:
@@ -90,13 +105,13 @@ def run_api_scraper():
                 gare_list = item.get('Gare', [])
 
                 if not gare_list:
-                    raw_start = item.get('dataInizio', '2026-01-01')
-                    std_date = "-".join(raw_start.split('-')[::-1]) if '-' in raw_start else "01-01-2026"
+                    raw_start = item.get('dataInizio', f'{year}-01-01')
+                    std_date = "-".join(raw_start.split('-')[::-1]) if '-' in raw_start else f"01-01-{year}"
                     all_final_races.append(f"{event_title} | {std_date} | {location} | {region} | Gara | {link}")
                 else:
                     for g in gare_list:
-                        raw_data_gara = g.get('data_gara') or item.get('dataInizio', '2026-01-01')
-                        std_date = "-".join(raw_data_gara.split('-')[::-1]) if '-' in raw_data_gara else "01-01-2026"      
+                        raw_data_gara = g.get('data_gara') or item.get('dataInizio', f'{year}-01-01')
+                        std_date = "-".join(raw_data_gara.split('-')[::-1]) if '-' in raw_data_gara else f"01-01-{year}"      
                         spec = g.get('denominazione', '').strip()
                         if not spec:
                             t = g.get('tipoevento', '')
@@ -113,4 +128,5 @@ def run_api_scraper():
     print(f"\n✨ FINISHED: {len(unique_output)} gare estratte con logica località potenziata.")
 
 if __name__ == "__main__":
-    run_api_scraper()
+    year = parse_year_arg()
+    run_api_scraper(year)
