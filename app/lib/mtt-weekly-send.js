@@ -191,6 +191,57 @@ export function isPartialSend(workout, newMessageCount) {
 }
 
 /**
+ * Rete di sicurezza: se la settimana target non ha record in DB, la genera
+ * come draft invece di terminare no-op. Invia avvisi Telegram e restituisce
+ * { ok, error }. Dipendenze iniettate per testabilità (nessuna Supabase
+ * diretta in questo modulo).
+ */
+export async function handleMissingTarget(supabase, sendTelegramFn, targetYear, weekNumber, sanitizeErrorFn) {
+  // Controllo se esiste già un record per questa settimana/anno in qualsiasi stato
+  // (incluso 'sent'), per evitare doppie bozze o reinvii duplicati quando una
+  // run successiva della stessa domenica trova la query principale vuota.
+  const { data: existing } = await supabase
+    .from('team_workouts')
+    .select('id, status')
+    .eq('team_id', 'mtt')
+    .eq('year', targetYear)
+    .eq('week_number', weekNumber)
+    .maybeSingle();
+
+  if (existing) {
+    console.log(
+      `Settimana ${weekNumber}/${targetYear} già presente (stato: ${existing.status}), nessuna generazione.`
+    );
+    await sendTelegramFn(
+      `ℹ️ *Settimana ${weekNumber}/${targetYear} già presente*\nStato: ${existing.status}. Nessuna bozza generata.`
+    );
+    return { ok: true, skipped: true };
+  }
+
+  console.log(`Nessun record per settimana ${weekNumber}/${targetYear}`);
+  await sendTelegramFn(`⚠️ *Nessun allenamento per settimana ${weekNumber}/${targetYear}*\nNessun record in DB: genero bozza automatica come draft.`);
+
+  let genError = null;
+  try {
+    const result = await supabase.functions.invoke('mtt-weekly-workouts', {
+      body: { action: 'generate', year: targetYear, week_number: weekNumber },
+    });
+    genError = result.error;
+  } catch (e) {
+    genError = e;
+  }
+  if (genError) {
+    console.error('Generate missing target week error:', sanitizeErrorFn(genError));
+    await sendTelegramFn(`❌ *Errore generazione settimana ${weekNumber}/${targetYear}*\n${sanitizeErrorFn(genError)}`);
+    return { ok: false, error: genError };
+  }
+
+  console.log(`Generata settimana ${weekNumber}/${targetYear} come draft`);
+  await sendTelegramFn(`📅 *Settimana ${weekNumber}/${targetYear} generata*\nBozza creata come draft. Puoi modificarla dall'app prima di domenica.`);
+  return { ok: true };
+}
+
+/**
  * Sanitizza il body di una richiesta per i log: rimuove token/chat ID lunghi.
  */
 export function sanitizeBody(body) {
