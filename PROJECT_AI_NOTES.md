@@ -634,3 +634,17 @@ L'utente ha fornito l'export Telegram `/home/sbonfanti/Scaricati/Telegram Deskto
 
 - **Da completare post-merge**: deploy Edge Function (già v93 in produzione), smoke test su settimana test + chat test, merge su main dopo verifica.
 
+## Sessione 27 dicembre — correzione review PR #20 (branch fix/mtt-workflow-missing-week, commit 4841143)
+
+- **Problema individuato dalla review**: la query principale di `sendApproved()` cerca solo `status IN ['approved','draft','error','sending','scheduled']`, escludendo `'sent'`. Se la settimana target è già stata inviata (record in `sent`), una run scheduled successiva della stessa domenica la vede come "nessun record" e `handleMissingTarget` genera una nuova bozza draft + avviso, con rischio di reinvio duplicato. Scenario reale: run #25 e #26 del 27/12/2026.
+
+- **Fix applicato** (commit `4841143`):
+  - `app/lib/mtt-weekly-send.js`: `handleMissingTarget` controlla prima se esiste già un record per quella settimana/anno in QUALSIASI stato (incluso `'sent'`), tramite `supabase.from('team_workouts').select('id, status').eq('team_id','mtt').eq('year',targetYear).eq('week_number',weekNumber).maybeSingle()`. Se esiste: log chiaro + avviso Telegram 'già presente', nessuna generazione, nessun invoke della Edge Function, restituisce `{ ok: true, skipped: true }`. Se non esiste: genera bozza draft come prima. Avviso Telegram quando bozza generata davvero, exit code 1 se la generazione fallisce.
+  - `app/tests/workflow-integration.test.js`: 3 test per `handleMissingTarget` (target mancante -> invoca generate; generazione fallisce -> ok=false; target già sent -> nessuna generazione, nessuno invoke, skipped=true). Mock inline `makeMissingTargetMock` con catena `from().select().eq().eq().eq().maybeSingle()`.
+
+- **Test**: 73/73 `workflow-freshness.test.js` PASS, 12/12 `workflow-integration.test.js` PASS.
+
+- **Vincoli rispettati**: W53/2026 non creata né inviata retroattivamente; W1/2027 esistente non duplicata né modificata; skip invio su PR invariato; preparazione settimana successiva sempre attiva su scheduled; nessun merge automatico; nessun invio Telegram di test sul gruppo reale.
+
+- **Da completare post-merge**: deploy Edge Function (già v93 in produzione), smoke test su settimana test + chat test, merge su main dopo verifica.
+
