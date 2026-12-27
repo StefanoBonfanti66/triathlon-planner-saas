@@ -614,3 +614,23 @@ L'utente ha fornito l'export Telegram `/home/sbonfanti/Scaricati/Telegram Deskto
 
 - **Sessione 23 dicembre — gare 2027 deployate su Vercel**: `app/src/races_full.json` rigenerato con `parse_gare_file.py` da `gare_2026.txt` + `gare_2027.txt`: **580 gare totali, 16 rimosse, 85 gare del 2027** (formato DD-MM-YYYY). Committato e pushato su `main` (commit `bb1451a`, 1 file, +1655/-45). **Deploy su Vercel completato** (deployment `dpl_7hsGmow9kZ7ipUxtKExqngNpghrq`, `READY` in produzione su `https://triathlon-planner-saas.vercel.app`, build OK tsc + vite). Il frontend legge `app/src/races_full.json` direttamente dal bundle; Supabase `races` è solo override per `is_removed`/`status`.
 
+## Sessione 27 dicembre — fix workflow settimana target mancante (branch fix/mtt-workflow-missing-week, PR #20)
+
+- **Problema individuato**: quando la settimana target dell'invio domenicale non ha record in DB (es. W52/2026 il 20/12, W53/2026 il 27/12), il workflow terminava no-op con solo avviso Telegram, senza generare nulla. La catena settimanale si interrompeva: nessuna bozza per la settimana mancante, nessuna preparazione della successiva.
+
+- **Fix applicato** (commit `0e1d5d8`, branch `fix/mtt-workflow-missing-week`):
+  - `app/lib/mtt-weekly-send.js`: nuova funzione `handleMissingTarget(supabase, sendTelegramFn, targetYear, weekNumber, sanitizeErrorFn)` con try/catch attorno a `supabase.functions.invoke('mtt-weekly-workouts', { action: 'generate', ... })`. Dipendenze iniettate per testabilità. Restituisce `{ ok, error }`.
+  - `.github/workflows/mtt-weekly-workouts.yml`: sostituito il blocco no-op (solo avviso + return) con chiamata a `handleMissingTarget`; exit code 1 se la generazione fallisce; `finish()` (preparazione settimana successiva) resta sempre attiva per le run schedulate. Aggiunto `handleMissingTarget` all'import da `./lib/mtt-weekly-send.js`.
+  - `app/tests/workflow-integration.test.js`: 2 nuovi test (target mancante -> invoca generate con `action: 'generate'`; generazione fallisce -> `ok=false` + errore Telegram).
+
+- **Test**: 73/73 `workflow-freshness.test.js` PASS, 11/11 `workflow-integration.test.js` PASS. YAML validato con `python3 yaml.safe_load`. Nessun tab, backticks pari.
+
+- **Note operative (vincoli utente)**:
+  - W53/2026 NON creata né inviata (già coperta a mano da Stefano il 27/12/2026).
+  - W1/2027 (id `b958c679-fb50-4a38-91b2-d7f0faddfaf8`, `status=draft`, `year=2027`, `week_number=1`, `generated_by=ai`, `numerical=ok`) **non duplicata né modificata**. Domenica 3/1/2027 l'invio automatico parte da solo (auto-approve draft `numerical=ok` alle 16:00 Europe/Rome).
+  - Skip invio su pull_request già presente (job `send` attivo solo su `schedule`/`workflow_dispatch`).
+  - Preparazione settimana successiva già attiva su run schedulate (sganciata dall'esito invio).
+  - PR #20 aperta su GitHub, **nessun merge automatico**, nessun invio Telegram di test sul gruppo reale.
+
+- **Da completare post-merge**: deploy Edge Function (già v93 in produzione), smoke test su settimana test + chat test, merge su main dopo verifica.
+
