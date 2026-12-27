@@ -197,6 +197,27 @@ export function isPartialSend(workout, newMessageCount) {
  * diretta in questo modulo).
  */
 export async function handleMissingTarget(supabase, sendTelegramFn, targetYear, weekNumber, sanitizeErrorFn) {
+  // Controllo se esiste già un record per questa settimana/anno in qualsiasi stato
+  // (incluso 'sent'), per evitare doppie bozze o reinvii duplicati quando una
+  // run successiva della stessa domenica trova la query principale vuota.
+  const { data: existing } = await supabase
+    .from('team_workouts')
+    .select('id, status')
+    .eq('team_id', 'mtt')
+    .eq('year', targetYear)
+    .eq('week_number', weekNumber)
+    .maybeSingle();
+
+  if (existing) {
+    console.log(
+      `Settimana ${weekNumber}/${targetYear} già presente (stato: ${existing.status}), nessuna generazione.`
+    );
+    await sendTelegramFn(
+      `ℹ️ *Settimana ${weekNumber}/${targetYear} già presente*\nStato: ${existing.status}. Nessuna bozza generata.`
+    );
+    return { ok: true, skipped: true };
+  }
+
   console.log(`Nessun record per settimana ${weekNumber}/${targetYear}`);
   await sendTelegramFn(`⚠️ *Nessun allenamento per settimana ${weekNumber}/${targetYear}*\nNessun record in DB: genero bozza automatica come draft.`);
 

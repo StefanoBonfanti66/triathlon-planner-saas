@@ -339,18 +339,37 @@ tests.push({
 
 // --- Test integrazione: handleMissingTarget (rete di sicurezza settimana target mancante) ---
 
+// Mock supabase inline: catena from().select().eq().eq().eq().maybeSingle() + functions.invoke
+const makeMissingTargetMock = (existingRecord, invokeImpl) => {
+  const defaultInvoke = async () => {
+    throw new Error('invoke non dovrebbe essere chiamato se esiste già un record');
+  };
+  return {
+    from: () => ({
+      select: () => ({
+        eq: () => ({
+          eq: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({ data: existingRecord, error: null }),
+            }),
+          }),
+        }),
+      }),
+    }),
+    functions: {
+      invoke: invokeImpl ?? defaultInvoke,
+    },
+  };
+};
+
 tests.push({
   name: 'handleMissingTarget: nessun record per target -> invoca generate, restituisce ok',
   async fn() {
     let invokedWith = null;
-    const supabase = {
-      functions: {
-        invoke: async (name, { body }) => {
-          invokedWith = { name, body };
-          return { data: { success: true }, error: null };
-        },
-      },
-    };
+    const supabase = makeMissingTargetMock(null, async (name, { body }) => {
+      invokedWith = { name, body };
+      return { data: { success: true }, error: null };
+    });
     const telegramCalls = [];
     const sendTelegramFn = async (text) => { telegramCalls.push(text); };
 
@@ -368,11 +387,7 @@ tests.push({
 tests.push({
   name: 'handleMissingTarget: generazione fallisce -> ok false, errore Telegram',
   async fn() {
-    const supabase = {
-      functions: {
-        invoke: async () => { throw new Error('Edge down'); },
-      },
-    };
+    const supabase = makeMissingTargetMock(null, async () => { throw new Error('Edge down'); });
     const telegramCalls = [];
     const sendTelegramFn = async (text) => { telegramCalls.push(text); };
 
@@ -380,6 +395,27 @@ tests.push({
     assert.ok(!res.ok, 'deve restituire ok=false');
     assert.ok(res.error, 'deve contenere errore');
     assert.ok(telegramCalls.some((t) => t.includes('Errore generazione')));
+  },
+});
+
+tests.push({
+  name: 'handleMissingTarget: target già sent -> nessuna generazione, nessuno invoke generate, skip',
+  async fn() {
+    let invokeCalled = false;
+    const supabase = makeMissingTargetMock({ id: 'w-sent', status: 'sent' }, async () => {
+      invokeCalled = true;
+      return { data: { success: true }, error: null };
+    });
+    const telegramCalls = [];
+    const sendTelegramFn = async (text) => { telegramCalls.push(text); };
+
+    const res = await handleMissingTarget(supabase, sendTelegramFn, 2027, 1, sanitizeError);
+    assert.ok(res.ok, 'deve restituire ok');
+    assert.strictEqual(res.skipped, true, 'deve restituire skipped=true');
+    assert.ok(!invokeCalled, 'invoke generate non deve essere chiamato se esiste già un record');
+    assert.ok(telegramCalls.some((t) => t.includes('già presente')), 'deve avvisare che la settimana è già presente');
+    assert.ok(telegramCalls.some((t) => t.includes('sent')), 'deve riportare lo stato sent');
+    assert.ok(!telegramCalls.some((t) => t.includes('genero bozza automatica')), 'non deve annunciare generazione bozza');
   },
 });
 
