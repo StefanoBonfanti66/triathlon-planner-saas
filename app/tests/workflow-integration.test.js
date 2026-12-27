@@ -14,6 +14,7 @@ import {
   isStaleSending,
   isPartialSend,
   sanitizeBody,
+  handleMissingTarget,
 } from '../lib/mtt-weekly-send.js';
 
 function makeSupabaseMock(initialWorkouts = [], invokeResult = { success: true, message_count: 3 }) {
@@ -333,6 +334,52 @@ tests.push({
     const targetDay = nextMonday.getUTCDay() || 7;
     nextMonday.setUTCDate(nextMonday.getUTCDate() - (targetDay - 1) + 7);
     assert.strictEqual(getISOWeek(nextMonday).isoWeek, 53);
+  },
+});
+
+// --- Test integrazione: handleMissingTarget (rete di sicurezza settimana target mancante) ---
+
+tests.push({
+  name: 'handleMissingTarget: nessun record per target -> invoca generate, restituisce ok',
+  async fn() {
+    let invokedWith = null;
+    const supabase = {
+      functions: {
+        invoke: async (name, { body }) => {
+          invokedWith = { name, body };
+          return { data: { success: true }, error: null };
+        },
+      },
+    };
+    const telegramCalls = [];
+    const sendTelegramFn = async (text) => { telegramCalls.push(text); };
+
+    const res = await handleMissingTarget(supabase, sendTelegramFn, 2027, 1, sanitizeError);
+    assert.ok(res.ok, 'deve restituire ok');
+    assert.strictEqual(invokedWith.name, 'mtt-weekly-workouts');
+    assert.strictEqual(invokedWith.body.action, 'generate');
+    assert.strictEqual(invokedWith.body.year, 2027);
+    assert.strictEqual(invokedWith.body.week_number, 1);
+    assert.ok(telegramCalls.some((t) => t.includes('genero bozza automatica')));
+    assert.ok(telegramCalls.some((t) => t.includes('Bozza creata come draft')));
+  },
+});
+
+tests.push({
+  name: 'handleMissingTarget: generazione fallisce -> ok false, errore Telegram',
+  async fn() {
+    const supabase = {
+      functions: {
+        invoke: async () => { throw new Error('Edge down'); },
+      },
+    };
+    const telegramCalls = [];
+    const sendTelegramFn = async (text) => { telegramCalls.push(text); };
+
+    const res = await handleMissingTarget(supabase, sendTelegramFn, 2027, 1, sanitizeError);
+    assert.ok(!res.ok, 'deve restituire ok=false');
+    assert.ok(res.error, 'deve contenere errore');
+    assert.ok(telegramCalls.some((t) => t.includes('Errore generazione')));
   },
 });
 

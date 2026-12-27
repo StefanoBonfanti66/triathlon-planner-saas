@@ -120,6 +120,7 @@ jobs:
             sanitizeError,
             sanitizeChatId,
             sanitizeBody,
+            handleMissingTarget,
           } = require('./lib/mtt-weekly-send.js');
 
           const supabase = createClient(
@@ -297,8 +298,8 @@ jobs:
             }
 
             if (!workouts || workouts.length === 0) {
-              console.log(`Nessun record per settimana ${weekNumber}/${targetYear}`);
-              await sendTelegram(`⚠️ *Nessun allenamento per settimana ${weekNumber}/${targetYear}*\nNessun record in DB: controllare la generazione della bozza.`);
+              const res = await handleMissingTarget(supabase, sendTelegram, targetYear, weekNumber, sanitizeError);
+              if (!res.ok) process.exitCode = 1;
               return finish();
             }
 
