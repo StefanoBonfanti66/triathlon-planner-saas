@@ -6,15 +6,13 @@
 - Follow existing code style.
 - Update PROJECT_AI_NOTES.md at meaningful checkpoints.
 
-## Current Focus — 2026-12-23
+## Current Focus — 2026-12-28
 
-### Completato (sessione 23/12/2026)
-- **Calendario gare FITRI 2027**: `mtt_api_scraper.py` e `parse_gare_file.py` resi parametrici per anno (`--year`/`-y`, default corrente). `app/src/races_full.json` rigenerato con 85 gare 2027 (580 totali, 16 rimosse). Committato su `main` (commit `bb1451a`) e **deployato su Vercel produzione** (deployment `dpl_7hsGmow9kZ7ipUxtKExqngNpghrq`, `READY` su `triathlon-planner-saas.vercel.app`).
-- **Fix catch-up cron**: fix già in produzione da sessione 22/12 (L3 applicata, Edge v93, PR #19 mergeata, smoke test verde). Nessuna modifica aggiuntiva in questa sessione.
-- **Filtri sport**: aggiunti "Aquathlon" e "Swim Run" in `app/src/pages/DashboardPage.tsx`; rinominato filtro "Winter" → "Winter Triathlon". 
-- **Fix header**: rimosso `truncate` e aumentato `max-w` da 120/200px a 240/320px in `app/src/components/Header.tsx` così il nome atleta non è più troncato.
-- **Merge e deploy produzione**: branch `feat/mtt-filtri-sport-aquathlon-swimrun` mergato su `main` (merge commit `3111cdd`), poi checkpoint documentali committati (commit `8edefe2`). Deploy Vercel produzione completato (deployment `dpl_78F9oGMthASP3DkAU6uXbrCumCsH`, `READY` su `triathlon-planner-saas.vercel.app`).
-- **Checkpoint documentale**: `PROJECT_AI_NOTES.md` e `docs/project/project-status.json` aggiornati con il deploy dei filtri sport e fix header (commit `8edefe2` su `main`).
+### Completato (sessione 27/12–28/12/2026)
+- **Fix workflow settimane target mancante** (branch `fix/mtt-workflow-missing-week`, PR #20): `handleMissingTarget()` in `app/lib/mtt-weekly-send.js` genera bozza draft quando la settimana target non ha record, invece di terminare no-op. Review di Elvira: prima di generare, controllo se esiste già un record in QUALSIASI stato (incluso `sent`); se esiste, skip con avviso Telegram e nessun invoke della Edge Function.
+- **Test**: 73/73 `workflow-freshness.test.js` + 12/12 `workflow-integration.test.js` PASS (incluse 3 test su `handleMissingTarget`).
+- **Merge ff-only**: `triathlon-planner-saas` (a72ba98→8b35ee4, 0/38) e `zbn-ops-dashboard` (0618f8f→f0c6e9c, 0/11) allineati a origin/main.
+- Tutti i 3 commit della fix pushati su `origin/fix/mtt-workflow-missing-week`; PR #20 aperta su GitHub, nessun merge automatico.
 
 ### Da completare
 - **Approvazione/invio W1/2027**: entro domenica 3/1/2027 (draft id `b958c679-…`, `numerical=ok`). Se non approvata esplicitamente, il cron del 3/1 non invia né genera W2/2027.
@@ -25,4 +23,4 @@
 - **Immagini + testo** nei workout; proprietario definitivo del bot.
 
 ### Prossimo step operativo
-- Verificare W1/2027 dall'app (`triathlon-planner-saas.vercel.app/admin`) prima di domenica 3/1/2027; approvare se necessario. Nessuna azione Git prevista per questa chiusura (working tree pulito, branch allineato a remoto).
+- Approvare W1/2027 dall'app admin prima di domenica 3/1/2027; poi merge PR #20 su main dopo smoke test (nessuna azione Git prevista per questa chiusura oltre al commit delle modifiche documentali).
